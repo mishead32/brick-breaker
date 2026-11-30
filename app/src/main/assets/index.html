@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#05070d">
+<title>Brick Breaker 3D</title>
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; background:#05070d; touch-action:none; -webkit-user-select:none; user-select:none;
+    -webkit-tap-highlight-color:transparent; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:#fff; }
+  canvas#game { position:fixed; inset:0; width:100%; height:100%; display:block; }
+  .hud { position:fixed; z-index:5; pointer-events:none; text-shadow:0 1px 4px rgba(0,0,0,.9); }
+  #top { left:0; right:0; top:0; padding:10px 14px; display:flex; gap:22px; align-items:flex-start;
+    background:linear-gradient(rgba(0,0,0,.65), rgba(0,0,0,0)); }
+  #top .k { font-size:10px; letter-spacing:2px; color:#94a3b8; font-weight:700; }
+  #top .v { font-size:22px; font-weight:800; }
+  #lives { color:#f43f5e; letter-spacing:2px; }
+  .ib { position:fixed; z-index:6; top:10px; width:40px; height:40px; border-radius:10px; background:rgba(255,255,255,.1);
+    border:1px solid rgba(255,255,255,.35); display:flex; align-items:center; justify-content:center; font-size:17px; color:#fff; }
+  #pauseBtn { right:12px; } #soundBtn { right:60px; }
+  #banner { left:50%; top:46%; transform:translate(-50%,-50%); text-align:center; font-size:34px; font-weight:900; letter-spacing:2px;
+    opacity:0; transition:opacity .35s; text-shadow:0 0 18px rgba(56,189,248,.8), 0 2px 4px #000; }
+  #banner small { display:block; font-size:15px; font-weight:600; color:#fde68a; letter-spacing:0; margin-top:6px; }
+  #msg { left:50%; top:62%; transform:translateX(-50%); font-size:24px; font-weight:900; opacity:0; transition:opacity .25s; }
+  .screen { position:fixed; inset:0; z-index:10; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center;
+    background:radial-gradient(ellipse at center, rgba(10,20,40,.75), rgba(2,4,10,.92)); padding:20px; box-sizing:border-box; }
+  .screen h1 { margin:0; font-size:50px; line-height:1; letter-spacing:3px; font-weight:900; text-shadow:0 0 24px rgba(56,189,248,.7); }
+  .screen h1 span { color:#38bdf8; }
+  .screen p { color:#cbd5e1; font-size:15px; line-height:1.5; max-width:420px; }
+  .big { margin-top:16px; padding:14px 48px; font-size:20px; font-weight:800; border:none; border-radius:40px; color:#fff;
+    background:linear-gradient(135deg,#0ea5e9,#6366f1); box-shadow:0 0 22px rgba(56,189,248,.55); }
+  .qual { margin-top:12px; padding:8px 18px; font-size:14px; font-weight:700; border-radius:20px; border:1px solid #64748b; background:transparent; color:#e2e8f0; }
+  .small { font-size:12px; color:#94a3b8; margin-top:14px; }
+  .hidden { display:none !important; }
+  .legend { font-size:13px; color:#94a3b8; line-height:1.7; }
+  .legend b { padding:1px 6px; border-radius:6px; color:#fff; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="top" class="hud">
+  <div><div class="k">SCORE</div><div class="v" id="score">0</div></div>
+  <div><div class="k">LEVEL</div><div class="v" id="level">1</div></div>
+  <div><div class="k">LIVES</div><div class="v" id="lives">♥♥♥</div></div>
+</div>
+<div class="ib" id="soundBtn">🔊</div>
+<div class="ib" id="pauseBtn">❚❚</div>
+<div id="banner" class="hud"></div>
+<div id="msg" class="hud"></div>
+
+<div class="screen" id="start">
+  <h1>BRICK<br><span>BREAKER 3D</span></h1>
+  <p>Drag to move the paddle, tap to launch.<br>The ball gets faster on every hit, bricks move, and some capsules are traps. Only 3 lives.</p>
+  <div class="legend">
+    <b style="background:#16a34a">WIDE</b> <b style="background:#d97706">MULTI</b> <b style="background:#0891b2">SLOW</b> <b style="background:#e11d48">+LIFE</b><br>
+    Traps: <b style="background:#7f1d1d">SHRINK</b> <b style="background:#991b1b">FAST</b> &nbsp;•&nbsp; Chrome bricks can't be broken
+  </div>
+  <button class="big" id="playBtn">PLAY</button>
+  <button class="qual" id="qualBtn">Graphics: HIGH</button>
+  <div class="small">Best score: <span id="bestTxt">0</span></div>
+</div>
+<div class="screen hidden" id="pause">
+  <h1>PAUSED</h1>
+  <button class="big" id="resumeBtn">RESUME</button>
+  <button class="qual" id="menuBtn">Main menu</button>
+</div>
+<div class="screen hidden" id="over">
+  <h1>GAME <span>OVER</span></h1>
+  <p id="overText"></p>
+  <button class="big" id="againBtn">PLAY AGAIN</button>
+</div>
+<div class="screen" id="loading"><h1>BRICK<br><span>BREAKER 3D</span></h1><p>Loading…</p></div>
+<script src="game.js"></script>
+</body>
+</html>
