@@ -94,14 +94,15 @@ const GIFTS = {
 const GIFT_KEYS = Object.keys(GIFTS);
 let blocks = [], blockOf = new Int16Array(0), drops = [];
 function pickGift(R) { const tot = GIFT_KEYS.reduce((a, k) => a + GIFTS[k].w, 0); let x = R() * tot; for (const k of GIFT_KEYS) { x -= GIFTS[k].w; if (x <= 0) return k; } return 'x3'; }
+const BS = 2;   // gift brick size in cells
 function drawBlock(b) {
-  const s = scale * dpr, px = b.c * CELL * s, py = b.r * CELL * s, sz = 3 * CELL * s, g = GIFTS[b.type];
-  gctx.fillStyle = '#111'; gctx.fillRect(px, py, sz, sz);
-  gctx.fillStyle = g.col; gctx.fillRect(px + s * 0.8, py + s * 0.8, sz - s * 1.6, sz - s * 1.6);
-  gctx.fillStyle = 'rgba(255,255,255,.35)'; gctx.fillRect(px + s * 0.8, py + s * 0.8, sz - s * 1.6, s * 2);
-  const lab = g.short || g.label;
-  gctx.fillStyle = '#fff'; gctx.font = `900 ${Math.round((lab.length > 3 ? 4.2 : 7.5) * s)}px system-ui,Roboto,sans-serif`; gctx.textAlign = 'center'; gctx.textBaseline = 'middle';
-  gctx.fillText(lab, px + sz / 2, py + sz / 2 + s * 0.5);
+  const s = scale * dpr, px = b.c * CELL * s, py = b.r * CELL * s, sz = BS * CELL * s, g = GIFTS[b.type], cx = px + sz / 2, cy = py + sz / 2, rr = sz * 0.46;
+  gctx.fillStyle = C.gap; gctx.fillRect(px, py, sz, sz);
+  gctx.fillStyle = '#7a3412'; gctx.fillRect(px + s * 0.8, py + s * 0.8, sz - s * 1.6, sz - s * 1.6);
+  if (g.star) { gctx.fillStyle = g.col; gctx.beginPath(); for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 ? rr * 0.45 : rr; gctx.lineTo(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad); } gctx.closePath(); gctx.fill(); return; }
+  gctx.fillStyle = g.col; gctx.beginPath(); gctx.arc(cx, cy, rr, 0, 7); gctx.fill();
+  gctx.fillStyle = 'rgba(255,255,255,.95)'; gctx.font = `900 ${Math.round(rr * (g.label.length > 2 ? 0.8 : 1.1))}px system-ui,Roboto,sans-serif`; gctx.textAlign = 'center'; gctx.textBaseline = 'middle';
+  gctx.fillText(g.label, cx, cy + s * 0.4);
 }
 
 // ---------- unlimited level generator (same level number = same design every time) ----------
@@ -193,13 +194,13 @@ function buildLevel(n) {
   // gift blocks: 3x3 bricks with a clear icon, placed only where all 9 cells are yellow
   blocks = []; blockOf = new Int16Array(COLS * ROWS).fill(-1);
   let yellow = 0; for (let i = 0; i < cells.length; i++) if (cells[i] === 2) yellow++;
-  const want = 0;
+  const want = Math.max(5, Math.min(12, Math.floor(yellow / 220)));
   for (let tries = 0; tries < want * 30 && blocks.length < want; tries++) {
-    const c = Math.floor(R() * (COLS - 3)), r = Math.floor(R() * (ROWS - 3)); let ok = true;
-    for (let dr = -1; dr <= 3 && ok; dr++) for (let dc = -1; dc <= 3 && ok; dc++) { const cc = c + dc, rr = r + dr; if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS || cells[idx(cc, rr)] !== 2) ok = false; }
+    const c = Math.floor(R() * (COLS - BS)), r = Math.floor(R() * (ROWS - BS)); let ok = true;
+    for (let dr = -2; dr <= BS + 1 && ok; dr++) for (let dc = -2; dc <= BS + 1 && ok; dc++) { const cc = c + dc, rr = r + dr; if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS || cells[idx(cc, rr)] !== 2) ok = false; }
     if (!ok) continue;
     const id = blocks.length; blocks.push({ c, r, type: pickGift(R), alive: true });
-    for (let dr = 0; dr < 3; dr++) for (let dc = 0; dc < 3; dc++) { cells[idx(c + dc, r + dr)] = 30; blockOf[idx(c + dc, r + dr)] = id; }
+    for (let dr = 0; dr < BS; dr++) for (let dc = 0; dc < BS; dc++) { cells[idx(c + dc, r + dr)] = 30; blockOf[idx(c + dc, r + dr)] = id; }
   }
   total = 0; for (let i = 0; i < cells.length; i++) if (cells[i] && cells[i] !== 9) total++;
   broken = 0; redrawGrid();
@@ -210,14 +211,13 @@ function hitCell(c, r, ball) {          // returns 0 nothing, 1 solid (bounce), 
   if (v === 9) { click(260); return 1; }
   if (v === 30) { breakBlock(blocks[blockOf[i]], ball); return 2; }
   cells[i] = 0; broken++; ball.run++; score += 2 * Math.min(10, 1 + Math.floor(ball.run / 25));
-  if (Math.random() < 0.05 && drops.length < 12) drops.push({ x: GX + (c + 0.5) * CELL, y: GY + (r + 0.5) * CELL, type: pickGift(Math.random), t: 0 });
   drawCell(c, r); click(700 + Math.min(ball.run, 60) * 12);
   return 2;
 }
 function breakBlock(b, ball) {
   if (!b.alive) return; b.alive = false;
-  for (let dr = 0; dr < 3; dr++) for (let dc = 0; dc < 3; dc++) { const k = idx(b.c + dc, b.r + dr); if (cells[k] === 30) { cells[k] = 0; broken++; drawCell(b.c + dc, b.r + dr); } }
-  const x = GX + (b.c + 1.5) * CELL, y = GY + (b.r + 1.5) * CELL; score += 20; ball.run += 9;
+  for (let dr = 0; dr < BS; dr++) for (let dc = 0; dc < BS; dc++) { const k = idx(b.c + dc, b.r + dr); if (cells[k] === 30) { cells[k] = 0; broken++; drawCell(b.c + dc, b.r + dr); } }
+  const x = GX + (b.c + BS / 2) * CELL, y = GY + (b.r + BS / 2) * CELL; score += 20; ball.run += 9;
   sparks(x, y, 14, GIFTS[b.type].col); tone(880, 0.06, 'triangle', 0.06);
   if (b.type === 'bomb') explode(b.c + 1, b.r + 1);
   else drops.push({ x, y, type: b.type, t: 0 });
@@ -226,8 +226,8 @@ function explode(c, r) {
   flash('BOOM!', C.red); tone(90, 0.3, 'sawtooth', 0.1); buzz(40); shake = 8;
   for (let dr = -6; dr <= 6; dr++) for (let dc = -6; dc <= 6; dc++) { if (dc * dc + dr * dr > 36) continue; const cc = c + dc, rr = r + dr;
     if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const i = idx(cc, rr), v = cells[i]; if (!v || v === 9) continue;   // bombs never break the grey shell
-    if (v === 30) { const bl = blocks[blockOf[i]]; if (bl.alive) { bl.alive = false; for (let a = 0; a < 3; a++) for (let d = 0; d < 3; d++) { const k = idx(bl.c + d, bl.r + a); if (cells[k] === 30) { cells[k] = 0; broken++; drawCell(bl.c + d, bl.r + a); } }
-      if (bl.type !== 'bomb') drops.push({ x: GX + (bl.c + 1.5) * CELL, y: GY + (bl.r + 1.5) * CELL, type: bl.type, t: 0 }); } continue; }
+    if (v === 30) { const bl = blocks[blockOf[i]]; if (bl.alive) { bl.alive = false; for (let a = 0; a < BS; a++) for (let d = 0; d < BS; d++) { const k = idx(bl.c + d, bl.r + a); if (cells[k] === 30) { cells[k] = 0; broken++; drawCell(bl.c + d, bl.r + a); } }
+      if (bl.type !== 'bomb') drops.push({ x: GX + (bl.c + BS / 2) * CELL, y: GY + (bl.r + BS / 2) * CELL, type: bl.type, t: 0 }); } continue; }
     cells[i] = 0; broken++; score += 2; drawCell(cc, rr); sparks(GX + cc * CELL + 2.5, GY + rr * CELL + 2.5, 1, C.yellow); }
 }
 let shieldT = 0, fireT = 0, slowT = 0, wideT = 0, bigT = 0;
