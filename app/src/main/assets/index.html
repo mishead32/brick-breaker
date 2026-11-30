@@ -101,6 +101,7 @@ function drawBlock(b) {
   gctx.fillStyle = '#7a3412'; gctx.fillRect(px + s * 0.8, py + s * 0.8, sz - s * 1.6, sz - s * 1.6);
   if (g.star) { gctx.fillStyle = g.col; gctx.beginPath(); for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 ? rr * 0.45 : rr; gctx.lineTo(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad); } gctx.closePath(); gctx.fill(); return; }
   gctx.fillStyle = g.col; gctx.beginPath(); gctx.arc(cx, cy, rr, 0, 7); gctx.fill();
+  gctx.strokeStyle = 'rgba(255,255,255,.85)'; gctx.lineWidth = s * 0.9; gctx.stroke();
   gctx.fillStyle = 'rgba(255,255,255,.95)'; gctx.font = `900 ${Math.round(rr * (g.label.length > 2 ? 0.8 : 1.1))}px system-ui,Roboto,sans-serif`; gctx.textAlign = 'center'; gctx.textBaseline = 'middle';
   gctx.fillText(g.label, cx, cy + s * 0.4);
 }
@@ -194,7 +195,7 @@ function buildLevel(n) {
   // gift blocks: 3x3 bricks with a clear icon, placed only where all 9 cells are yellow
   blocks = []; blockOf = new Int16Array(COLS * ROWS).fill(-1);
   let yellow = 0; for (let i = 0; i < cells.length; i++) if (cells[i] === 2) yellow++;
-  const want = 0;   // no gift bricks: gifts drop from ordinary bricks
+  const want = Math.max(4, Math.min(8, Math.floor(yellow / 300)));   // a few gift bricks you can see and aim at
   for (let tries = 0; tries < want * 30 && blocks.length < want; tries++) {
     const c = Math.floor(R() * (COLS - BS)), r = Math.floor(R() * (ROWS - BS)); let ok = true;
     for (let dr = -2; dr <= BS + 1 && ok; dr++) for (let dc = -2; dc <= BS + 1 && ok; dc++) { const cc = c + dc, rr = r + dr; if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS || cells[idx(cc, rr)] !== 2) ok = false; }
@@ -211,7 +212,6 @@ function hitCell(c, r, ball) {          // returns 0 nothing, 1 solid (bounce), 
   if (v === 9) { click(260); return 1; }
   if (v === 30) { breakBlock(blocks[blockOf[i]], ball); return 2; }
   cells[i] = 0; broken++; ball.run++; score += 2 * Math.min(10, 1 + Math.floor(ball.run / 25));
-  if (Math.random() < 0.008 && drops.length < 2) drops.push({ x: GX + (c + 0.5) * CELL, y: GY + (r + 0.5) * CELL, type: pickGift(Math.random), t: 0 });   // rare gifts
   drawCell(c, r); click(700 + Math.min(ball.run, 60) * 12);
   return 2;
 }
