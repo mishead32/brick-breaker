@@ -194,7 +194,7 @@ function buildLevel(n) {
   // gift blocks: 3x3 bricks with a clear icon, placed only where all 9 cells are yellow
   blocks = []; blockOf = new Int16Array(COLS * ROWS).fill(-1);
   let yellow = 0; for (let i = 0; i < cells.length; i++) if (cells[i] === 2) yellow++;
-  const want = Math.max(5, Math.min(12, Math.floor(yellow / 220)));
+  const want = 0;   // no gift bricks: gifts drop from ordinary bricks
   for (let tries = 0; tries < want * 30 && blocks.length < want; tries++) {
     const c = Math.floor(R() * (COLS - BS)), r = Math.floor(R() * (ROWS - BS)); let ok = true;
     for (let dr = -2; dr <= BS + 1 && ok; dr++) for (let dc = -2; dc <= BS + 1 && ok; dc++) { const cc = c + dc, rr = r + dr; if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS || cells[idx(cc, rr)] !== 2) ok = false; }
@@ -211,6 +211,7 @@ function hitCell(c, r, ball) {          // returns 0 nothing, 1 solid (bounce), 
   if (v === 9) { click(260); return 1; }
   if (v === 30) { breakBlock(blocks[blockOf[i]], ball); return 2; }
   cells[i] = 0; broken++; ball.run++; score += 2 * Math.min(10, 1 + Math.floor(ball.run / 25));
+  if (Math.random() < 0.008 && drops.length < 2) drops.push({ x: GX + (c + 0.5) * CELL, y: GY + (r + 0.5) * CELL, type: pickGift(Math.random), t: 0 });   // rare gifts
   drawCell(c, r); click(700 + Math.min(ball.run, 60) * 12);
   return 2;
 }
