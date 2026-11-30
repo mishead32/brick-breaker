@@ -195,7 +195,7 @@ function buildLevel(n) {
   // gift blocks: 3x3 bricks with a clear icon, placed only where all 9 cells are yellow
   blocks = []; blockOf = new Int16Array(COLS * ROWS).fill(-1);
   let yellow = 0; for (let i = 0; i < cells.length; i++) if (cells[i] === 2) yellow++;
-  const want = Math.max(4, Math.min(8, Math.floor(yellow / 300)));   // a few gift bricks you can see and aim at
+  const want = Math.max(7, Math.min(13, Math.floor(yellow / 170)));   // a few gift bricks you can see and aim at
   for (let tries = 0; tries < want * 30 && blocks.length < want; tries++) {
     const c = Math.floor(R() * (COLS - BS)), r = Math.floor(R() * (ROWS - BS)); let ok = true;
     for (let dr = -2; dr <= BS + 1 && ok; dr++) for (let dc = -2; dc <= BS + 1 && ok; dc++) { const cc = c + dc, rr = r + dr; if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS || cells[idx(cc, rr)] !== 2) ok = false; }
@@ -232,6 +232,8 @@ function explode(c, r) {
     cells[i] = 0; broken++; score += 2; drawCell(cc, rr); sparks(GX + cc * CELL + 2.5, GY + rr * CELL + 2.5, 1, C.yellow); }
 }
 let shieldT = 0, fireT = 0, slowT = 0, wideT = 0, bigT = 0;
+// the ball that is furthest inside the brick wall (inside the tunnel / room), if any
+function mainBall() { const fieldBottom = GY + ROWS * CELL; let best = null; for (const b of balls) if (!b.stuck && b.y < fieldBottom && (!best || b.y < best.y)) best = b; return best; }
 function applyGift(type) {
   const g = GIFTS[type]; buzz(25);
   if (type === 'x3') { const add = []; balls.forEach(b => { if (b.stuck) return; const s = Math.hypot(b.vx, b.vy), a = Math.atan2(b.vy, b.vx);
@@ -242,7 +244,11 @@ function applyGift(type) {
   if (type === 'shrink') { wideT = 8; paddle.w = Math.max(30, paddleW() * 0.6); bigFlash('SHRINK!', '#f87171'); tone(140, 0.25, 'sawtooth', 0.08); return; }
   if (type === 'big') { bigT = 10; balls.forEach(b => b.r = 5.5); bigFlash('BIG BALL', g.col); }
   if (type === 'star') { fireT = 7; bigFlash('FIRE BALL', g.col); }
-  if (type === 'plus3') { for (let k = 0; k < 3; k++) { const a = -Math.PI / 2 + (k - 1) * 0.35; if (balls.length < 45) balls.push(mkBall(paddle.x, PADDLE_Y - 5, Math.cos(a) * speed(), Math.sin(a) * speed())); } bigFlash('+3', g.col); }
+  if (type === 'plus3') { const src = mainBall();
+    for (let k = 0; k < 3; k++) { if (balls.length >= 45) break;
+      if (src) { const sp = Math.hypot(src.vx, src.vy) || speed(), a = Math.atan2(src.vy, src.vx) + (k - 1) * 0.5 + 0.25; balls.push(mkBall(src.x, src.y, Math.cos(a) * sp, Math.sin(a) * sp, src.r)); }
+      else { const a = -Math.PI / 2 + (k - 1) * 0.35; balls.push(mkBall(paddle.x, PADDLE_Y - 5, Math.cos(a) * speed(), Math.sin(a) * speed())); } }
+    bigFlash('+3', g.col); }
   if (type === 'slow') { slowT = 8; bigFlash('SLOW', g.col); }
   if (type === 'life') { lives = Math.min(lives + 1, 6); bigFlash('+1 LIFE', g.col); }
   tone(780, 0.12, 'triangle', 0.08);
@@ -454,7 +460,7 @@ function loop(now) {
   draw(); requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-window.__bb = { get state() { return state; }, get score() { return score; }, get broken() { return broken; }, get total() { return total; }, get balls() { return balls; }, get tunnelXs() { return tunnelXs; }, testDrops() { ['x3','plus3','star','wide','shield','life'].forEach((t,i)=>drops.push({x:60+i*55,y:PADDLE_Y-120-i*25,type:t,t:0})); }, newGame, launch, paddle };
+window.__bb = { get state() { return state; }, get score() { return score; }, get broken() { return broken; }, get total() { return total; }, get balls() { return balls; }, get tunnelXs() { return tunnelXs; }, gift(t) { applyGift(t); }, testDrops() { ['x3','plus3','star','wide','shield','life'].forEach((t,i)=>drops.push({x:60+i*55,y:PADDLE_Y-120-i*25,type:t,t:0})); }, newGame, launch, paddle };
 })();
 </script>
 </body>
