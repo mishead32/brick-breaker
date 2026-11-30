@@ -24,20 +24,20 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk BrickBreaker-v4.0-build-${{ github.run_number }}.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk BrickBreaker-v5.0-build-${{ github.run_number }}.apk
 
       - name: Upload APK (Artifacts)
         uses: actions/upload-artifact@v4
         with:
           name: BrickBreaker-APK
-          path: BrickBreaker-v4.0-build-${{ github.run_number }}.apk
+          path: BrickBreaker-v5.0-build-${{ github.run_number }}.apk
 
       - name: Publish release (easy phone download)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: Brick Breaker v4.0 (build ${{ github.run_number }})
-          files: BrickBreaker-v4.0-build-${{ github.run_number }}.apk
+          name: Brick Breaker v5.0 (build ${{ github.run_number }})
+          files: BrickBreaker-v5.0-build-${{ github.run_number }}.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
