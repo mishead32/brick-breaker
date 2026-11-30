@@ -59,15 +59,15 @@ const C = { bg: '#1b1b1b', frame: '#3b3b3b', gap: '#2e2e2e', yellow: '#cdb320', 
   steel: '#55606e', green: '#22c55e', red: '#ef4444', blue: '#38bdf8', paddle: '#ff6a3d', line: '#c0503a' };
 
 // ---------- bricks ----------
-// cell values: 0 empty, 1 grey (one hit left), 2 yellow (two hits), 9 steel (unbreakable), 21 green (multi-ball), 22 red (bomb), 23 blue (big ball)
-let cells = new Uint8Array(0), total = 0, broken = 0, steelAt = false;
+// cell values: 0 empty, 2 yellow (breakable), 9 grey shell (unbreakable), 21 green (multi-ball), 22 red (bomb), 23 blue (big ball)
+let cells = new Uint8Array(0), total = 0, broken = 0, tunnelInfo = '', tunnelXs = [];
 const idx = (c, r) => r * COLS + c;
 function drawCell(c, r) {
-  const v = cells[idx(c, r)], x = GX + c * CELL, y = GY + r * CELL, s = CELL * scale * dpr, px = (x - GX) * scale * dpr, py = (y - GY) * scale * dpr;
+  const v = cells[idx(c, r)], s = CELL * scale * dpr, px = c * CELL * scale * dpr, py = r * CELL * scale * dpr;
   if (!v) { gctx.fillStyle = C.bg; gctx.fillRect(px, py, s + 0.5, s + 0.5); return; }
   gctx.fillStyle = C.gap; gctx.fillRect(px, py, s + 0.5, s + 0.5);
-  const col = v === 2 ? C.yellow : v === 1 ? C.gray : v === 9 ? C.steel : v === 21 ? C.green : v === 22 ? C.red : C.blue;
-  const hi = v === 2 ? C.yellowHi : v === 1 ? C.grayHi : col;
+  const col = v === 2 ? C.yellow : v === 9 ? C.gray : v === 21 ? C.green : v === 22 ? C.red : C.blue;
+  const hi = v === 2 ? C.yellowHi : v === 9 ? C.grayHi : col;
   gctx.fillStyle = col; gctx.fillRect(px + s * 0.12, py + s * 0.12, s * 0.76, s * 0.76);
   gctx.fillStyle = hi; gctx.fillRect(px + s * 0.12, py + s * 0.12, s * 0.76, s * 0.2);
 }
@@ -77,53 +77,124 @@ function redrawGrid() {
   if (cells.length !== COLS * ROWS) return;
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (cells[idx(c, r)]) drawCell(c, r);
 }
-// level shapes — return value for cell (c, r) given normalised u,v in 0..1
-const SHAPES = [
-  (u, v) => 2,                                                                                 // full wall
-  (u, v) => (Math.abs(u - 0.5) < v * 0.55 ? 2 : 0),                                            // pyramid
-  (u, v) => (Math.abs(v - 0.33) < 0.012 || Math.abs(v - 0.66) < 0.012) && Math.abs(u - 0.5) > 0.12 ? 9 : 2,   // two steel walls with a gap
-  (u, v) => { const x = (u - 0.5) * 2.4, y = (0.45 - v) * 2.4; const q = x * x + y * y - 1; return q * q * q - x * x * y * y * y < 0 ? 2 : 0; }, // heart
-  (u, v) => ((Math.floor(u * 6) + Math.floor(v * 6)) % 2 ? 2 : (Math.abs((u * 6) % 1 - 0.5) < 0.05 ? 9 : 2)),        // checker with steel posts
-  (u, v) => (Math.hypot(u - 0.5, (v - 0.5) * 0.8) < 0.08 ? 9 : Math.hypot(u - 0.5, (v - 0.5) * 0.8) < 0.47 ? 2 : 0),  // ring with steel core
-];
-function buildLevel(n) {
-  cells = new Uint8Array(COLS * ROWS); total = 0; broken = 0;
-  const shape = SHAPES[n % SHAPES.length];
-  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
-    let v = shape(c / (COLS - 1), r / (ROWS - 1));
-    if (v === 2) { const x = Math.random(); if (x < 0.0016) v = 21; else if (x < 0.0028) v = 22; else if (x < 0.0034) v = 23; }
-    cells[idx(c, r)] = v; if (v && v !== 9) total++;
+
+// ---------- unlimited level generator (same level number = same design every time) ----------
+function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const SHAPE_NAMES = ['box', 'round', 'circle', 'diamond', 'heart', 'arch', 'twin', 'cross', 'wave', 'blob'];
+function shapeFn(kind, R) {
+  const a = 0.75 + R() * 0.25, b = 0.7 + R() * 0.3;            // random size factors
+  switch (kind) {
+    case 'box': return (u, v) => Math.abs(u) < a && Math.abs(v) < b;
+    case 'round': return (u, v) => { const k = 0.35; const dx = Math.max(Math.abs(u) - (a - k), 0), dy = Math.max(Math.abs(v) - (b - k), 0); return dx * dx + dy * dy < k * k; };
+    case 'circle': return (u, v) => u * u / (a * a) + v * v / (b * b) < 1;
+    case 'diamond': return (u, v) => Math.abs(u) / a + Math.abs(v) / b < 1.05;
+    case 'heart': return (u, v) => { const x = u * 1.25, y = -v * 1.25 + 0.25; const q = x * x + y * y - 1; return q * q * q - x * x * y * y * y < 0; };
+    case 'arch': return (u, v) => (v < 0 ? u * u + v * v < 0.95 : Math.abs(u) < 0.97 && v < 0.85) && !(Math.abs(u) < 0.32 && v > 0.35);
+    case 'twin': return (u, v) => Math.hypot(u + 0.45, v + 0.15) < 0.5 || Math.hypot(u - 0.45, v - 0.1) < 0.5 || (Math.abs(v) < 0.18 && Math.abs(u) < 0.6);
+    case 'cross': return (u, v) => (Math.abs(u) < 0.36 && Math.abs(v) < 0.95) || (Math.abs(v) < 0.33 && Math.abs(u) < 0.95);
+    case 'wave': return (u, v) => Math.abs(u) < 0.95 && v > -0.9 + 0.18 * Math.sin(u * 7) && v < 0.75 + 0.15 * Math.sin(u * 5 + 1);
+    default: { const p = Array.from({ length: 5 }, () => [R() * 1.2 - 0.6, R() * 1.0 - 0.5, 0.35 + R() * 0.25]);
+      return (u, v) => p.some(([x, y, r]) => Math.hypot(u - x, v - y) < r); }
   }
-  redrawGrid();
+}
+function buildLevel(n) {
+  const R = rng(9001 + n * 7919);
+  const kind = n < SHAPE_NAMES.length ? SHAPE_NAMES[n] : SHAPE_NAMES[Math.floor(R() * SHAPE_NAMES.length)];
+  const shape = shapeFn(kind, R);
+  const SHELL = 2, TW = n < 3 ? 4 : n < 8 ? 3 : 3;                   // shell thickness, tunnel width (cells)
+  const LINE = 2;                                                      // grey lining either side of the tunnel
+  cells = new Uint8Array(COLS * ROWS);
+  const inMask = new Uint8Array(COLS * ROWS);
+  const mTop = 1, mBot = 6, mSide = 1;                                 // margins in cells
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    const u = (c - (COLS - 1) / 2) / ((COLS - 1) / 2 - mSide), v = (r - mTop - (ROWS - mTop - mBot) / 2) / ((ROWS - mTop - mBot) / 2);
+    if (Math.abs(u) <= 1 && Math.abs(v) <= 1 && shape(u, v)) inMask[idx(c, r)] = 1;
+  }
+  const inside = (c, r) => c >= 0 && r >= 0 && c < COLS && r < ROWS && inMask[idx(c, r)];
+  // distance (in cells) to the outside of the shape, approximated with a square window
+  const depth = (c, r, d) => { for (let dr = -d; dr <= d; dr++) for (let dc = -d; dc <= d; dc++) if (!inside(c + dc, r + dr)) return false; return true; };
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    if (!inMask[idx(c, r)]) continue;
+    let v = depth(c, r, SHELL) ? 2 : 9;
+    if (v === 2) { const x = R(); if (x < 0.0022) v = 21; else if (x < 0.0036) v = 22; else if (x < 0.0044) v = 23; }
+    cells[idx(c, r)] = v;
+  }
+  // ---- tunnels ----
+  const nTunnels = n < 2 ? 2 : 1;
+  tunnelInfo = ''; tunnelXs = [];
+  for (let t = 0; t < nTunnels; t++) {
+    let path = null;
+    for (let tries = 0; tries < 80 && !path; tries++) {
+      const c0 = Math.floor(COLS * (0.2 + R() * 0.6));
+      let rb = -1; for (let r = ROWS - 1; r >= 0; r--) if (inside(c0, r)) { rb = r; break; } if (rb < 0) continue;
+      const pts = []; let c = c0, r = rb + 3;
+      const push = () => pts.push([c, r]);
+      const turns = n < 2 ? 0 : Math.min(3, 1 + Math.floor(R() * (1 + n / 6)));
+      let rt = rb; while (rt > 0 && inside(c0, rt - 1)) rt--;           // top of the shape in this column
+      const hgt = rb - rt;
+      const segs = []; segs.push(['up', Math.floor(hgt * (turns ? 0.3 + R() * 0.25 : 0.45 + R() * 0.25)) + 3]);
+      let dirPrev = R() < 0.5 ? 'left' : 'right';
+      for (let k = 0; k < turns; k++) { segs.push([dirPrev, Math.floor(12 + R() * 22)]); segs.push(['up', Math.floor(6 + R() * hgt * 0.15)]); dirPrev = R() < 0.6 ? (dirPrev === 'left' ? 'right' : 'left') : dirPrev; }
+      for (const [dir, len] of segs) for (let i = 0; i < len; i++) { if (dir === 'up') r--; else c += dir === 'left' ? -1 : 1; push(); }
+      // every point after the entrance must sit deep enough inside the shape to keep its lining
+      const need = Math.floor(TW / 2) + LINE + 1;
+      const ok = pts.every(([pc, pr]) => (pr > rb - need - 1 && pc === c0) || depth(pc, pr, need));
+      const endDeep = depth(...pts[pts.length - 1], Math.floor(TW / 2) + LINE + 3);
+      if (ok && endDeep && pts.length > 25) path = pts;
+    }
+    if (!path) {   // pointed shapes: straight tunnel up the middle, long enough to reach deep inside
+      const need = Math.floor(TW / 2) + LINE + 1; let best = Math.floor(COLS / 2), bestLen = -1;
+      for (let cc = 8; cc < COLS - 8; cc++) { let rb = -1; for (let r = ROWS - 1; r >= 0; r--) if (inside(cc, r)) { rb = r; break; } if (rb < 0) continue;
+        let len = 0; for (let r = rb; r > 0 && inside(cc, r); r--) if (depth(cc, r, need)) len++; if (len > bestLen) { bestLen = len; best = cc; } }
+      const c0 = best + (t ? 12 : 0); path = []; let r = ROWS - 1, deep = 0;
+      let rb = -1; for (let rr = ROWS - 1; rr >= 0; rr--) if (inside(c0, rr)) { rb = rr; break; }
+      let rt = rb; while (rt > 0 && inside(c0, rt - 1)) rt--;
+      const target = Math.floor((rb - rt) * (0.4 + R() * 0.2));
+      while (r > 2) { path.push([c0, r]); if (inside(c0, r) && depth(c0, r, need)) { if (++deep > target) break; } else if (deep > 0) break; r--; }
+    }
+    tunnelXs.push(GX + path[0][0] * CELL + CELL / 2);
+    const half = Math.floor(TW / 2), lineR = half + LINE, tail = TW + 1;
+    // grey lining along the tunnel (not at the very end, so the tunnel opens into the bricks)
+    path.forEach(([pc, pr], i) => { if (i > path.length - tail) return;
+      for (let dr = -lineR; dr <= lineR; dr++) for (let dc = -lineR; dc <= lineR; dc++) { const cc = pc + dc, rr = pr + dr; if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const k = idx(cc, rr); if (cells[k] && cells[k] !== 9) cells[k] = 9; } });
+    // carve the tunnel itself
+    path.forEach(([pc, pr]) => { for (let dr = -half; dr <= TW - 1 - half; dr++) for (let dc = -half; dc <= TW - 1 - half; dc++) { const cc = pc + dc, rr = pr + dr;
+      if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; cells[idx(cc, rr)] = 0; } });
+    // a small open room at the end of the tunnel, so the ball rattles around inside before it can find the way out
+    { const [ec, er] = path[path.length - 1], rw = 6 + Math.floor(R() * 3), rh = 4 + Math.floor(R() * 2);
+      for (let dr = -rh * 2; dr <= 0; dr++) for (let dc = -rw; dc <= rw; dc++) { if ((dc * dc) / (rw * rw) + ((dr + rh) * (dr + rh)) / (rh * rh) > 1) continue;
+        const cc = ec + dc, rr = er + dr; if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const k = idx(cc, rr); if (cells[k] && cells[k] !== 9) cells[k] = 0; } }
+  }
+  total = 0; for (let i = 0; i < cells.length; i++) if (cells[i] && cells[i] !== 9) total++;
+  broken = 0; redrawGrid();
 }
 function hitCell(c, r, ball) {
   if (c < 0 || r < 0 || c >= COLS || r >= ROWS) return false;
   const i = idx(c, r), v = cells[i]; if (!v) return false;
-  if (v === 9) { click(220); steelAt = true; return true; }
-  if (v === 2) { cells[i] = 1; score += 1; }
-  else { cells[i] = 0; broken++; score += 3; if (v === 21) special('multi', ball); if (v === 22) special('bomb', ball, c, r); if (v === 23) special('big', ball); }
-  drawCell(c, r); click(v === 2 ? 900 : 1300);
+  if (v === 9) { click(260); return true; }
+  cells[i] = 0; broken++; ball.run++; score += 2 * Math.min(10, 1 + Math.floor(ball.run / 25));
+  if (v === 21) special('multi', ball); if (v === 22) special('bomb', ball, c, r); if (v === 23) special('big', ball);
+  drawCell(c, r); click(700 + Math.min(ball.run, 60) * 12);
   return true;
 }
 function special(kind, ball, c, r) {
   if (kind === 'multi') { flash('MULTI BALL!', C.green); tone(660, 0.12, 'triangle', 0.08);
     for (let k = 0; k < 3; k++) { const a = Math.random() * Math.PI * 2, s = Math.hypot(ball.vx, ball.vy); if (balls.length < 40) balls.push(mkBall(ball.x, ball.y, Math.cos(a) * s, Math.sin(a) * s, ball.r)); } }
   if (kind === 'bomb') { flash('BOOM!', C.red); tone(90, 0.3, 'sawtooth', 0.1); buzz(40); shake = 8;
-    for (let dr = -6; dr <= 6; dr++) for (let dc = -6; dc <= 6; dc++) { if (dc * dc + dr * dr > 36) continue; const cc = c + dc, rr = r + dr;
-      if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const i = idx(cc, rr), v = cells[i]; if (!v || v === 9) continue;
-      cells[i] = 0; broken++; score += 3; drawCell(cc, rr); sparks(GX + cc * CELL + 2.5, GY + rr * CELL + 2.5, 1, C.yellow); } }
-  if (kind === 'big') { flash('BIG BALL!', C.blue); tone(520, 0.12, 'triangle', 0.08); ball.r = 6; ball.bigT = 8; }
+    for (let dr = -5; dr <= 5; dr++) for (let dc = -5; dc <= 5; dc++) { if (dc * dc + dr * dr > 25) continue; const cc = c + dc, rr = r + dr;
+      if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const i = idx(cc, rr), v = cells[i]; if (!v || v === 9) continue;   // bombs never break the grey shell
+      cells[i] = 0; broken++; score += 2; drawCell(cc, rr); sparks(GX + cc * CELL + 2.5, GY + rr * CELL + 2.5, 1, C.yellow); } }
+  if (kind === 'big') { flash('BIG BALL!', C.blue); tone(520, 0.12, 'triangle', 0.08); ball.r = 4.5; ball.bigT = 8; }
 }
 
 // ---------- game state ----------
 let state = 'menu', level = 0, score = 0, lives = 3, best = load('bbt_best', 0), timer = 0, shake = 0;
 let balls = [], parts = [];
 const paddle = { x: W / 2, w: 74, target: W / 2 };
-const PIERCE = 9;   // bricks the ball can drill through before it bounces back
-function mkBall(x, y, vx, vy, r = 3) { return { x, y, vx, vy, r, stuck: false, bigT: 0, pierce: PIERCE }; }
-function speed() { return Math.min(760, 440 + level * 35); }                // px per second
-function paddleW() { return Math.max(46, 78 - level * 4); }
-function newGame() { level = 0; score = 0; lives = 3; startLevel(); }
+function mkBall(x, y, vx, vy, r = 2.6) { return { x, y, vx, vy, r, stuck: false, bigT: 0, run: 0 }; }
+function speed() { return Math.min(700, 430 + level * 12); }                // px per second
+function paddleW() { return Math.max(44, 70 - level * 1.5); }
+function newGame() { level = load('bbt_lvl', 0); score = 0; lives = 3; startLevel(); }
 function startLevel() { buildLevel(level); paddle.w = paddleW(); resetBall(); state = 'ready'; flash('LEVEL ' + (level + 1), '#fff'); }
 function resetBall() { const b = mkBall(paddle.x, PADDLE_Y - 4, 0, 0); b.stuck = true; balls = [b]; }
 function launch() { balls.forEach(b => { if (!b.stuck) return; const a = -Math.PI / 2 + (Math.random() - 0.5) * 0.8, s = speed(); b.vx = Math.cos(a) * s; b.vy = Math.sin(a) * s; b.stuck = false; });
@@ -139,7 +210,7 @@ function onDown(e) {
   if (e.cancelable) e.preventDefault(); au(); const p = toGame(e);
   if (state === 'menu') { newGame(); return; }
   if (state === 'over') { if (timer > 0.8) state = 'menu'; return; }
-  if (state === 'levelup') { if (timer > 0.8) { level++; startLevel(); } return; }
+  if (state === 'levelup') { if (timer > 0.8) { level++; save('bbt_lvl', level); startLevel(); } return; }
   if (inBox(p, BTN_SOUND)) { soundOn = !soundOn; save('bbt_sound', soundOn); return; }
   if (inBox(p, BTN_PAUSE)) { state = state === 'pause' ? 'play' : (state === 'play' ? 'pause' : state); return; }
   if (state === 'pause') { state = 'play'; return; }
@@ -173,25 +244,23 @@ function stepBall(b, dt) {
   let [c0, c1, r0, r1] = cellsTouched(nx, b.y, b.r), hit = false;
   const cx = b.vx > 0 ? c1 : c0;
   for (let r = r0; r <= r1; r++) if (hitCell(cx, r, b)) hit = true;
-  if (hit && b.pierce > 0 && !steelAt) b.pierce--; else if (hit) b.vx = -b.vx; else b.x = nx;
-  steelAt = false;
+  if (hit) b.vx = -b.vx; else b.x = nx;
   // Y axis
   const ny = b.y + b.vy * dt;
   [c0, c1, r0, r1] = cellsTouched(b.x, ny, b.r); hit = false;
   const cy = b.vy > 0 ? r1 : r0;
   for (let c = c0; c <= c1; c++) if (hitCell(c, cy, b)) hit = true;
-  if (hit && b.pierce > 0 && !steelAt) b.pierce--; else if (hit) b.vy = -b.vy; else b.y = ny;
-  steelAt = false;
+  if (hit) b.vy = -b.vy; else b.y = ny;
   // walls & top line
   if (b.x < FRAME + b.r) { b.x = FRAME + b.r; b.vx = Math.abs(b.vx); }
   if (b.x > W - FRAME - b.r) { b.x = W - FRAME - b.r; b.vx = -Math.abs(b.vx); }
-  if (b.y < GY + b.r - 2) { b.y = GY + b.r - 2; b.vy = Math.abs(b.vy); b.pierce = PIERCE; }
+  if (b.y < GY + b.r - 2) { b.y = GY + b.r - 2; b.vy = Math.abs(b.vy); }
   // paddle
   const pl = paddle.x - paddle.w / 2;
   if (b.vy > 0 && b.y + b.r >= PADDLE_Y && b.y + b.r <= PADDLE_Y + 10 && b.x >= pl - b.r && b.x <= pl + paddle.w + b.r) {
     const rel = Math.max(-1, Math.min(1, (b.x - paddle.x) / (paddle.w / 2))), ang = -Math.PI / 2 + rel * 1.05;
-    const s = Math.min(900, Math.hypot(b.vx, b.vy) * 1.012);                 // a little faster on every paddle hit
-    b.vx = Math.cos(ang) * s; b.vy = Math.sin(ang) * s; b.y = PADDLE_Y - b.r; b.pierce = PIERCE; tone(330, 0.04, 'triangle', 0.06);
+    const s = Math.min(800, Math.hypot(b.vx, b.vy) * 1.004);                 // a little faster on every paddle hit
+    b.vx = Math.cos(ang) * s; b.vy = Math.sin(ang) * s; b.y = PADDLE_Y - b.r; if (b.run >= 20) flash('+' + b.run + ' BRICKS!', C.yellow); b.run = 0; tone(330, 0.04, 'triangle', 0.06);
   }
 }
 function update(dt) {
@@ -202,7 +271,7 @@ function update(dt) {
   paddle.x += (paddle.target - paddle.x) * Math.min(1, dt * 30);
   if (state === 'ready') { balls[0].x = paddle.x; balls[0].y = PADDLE_Y - 4; return; }
   for (const b of balls) {
-    if (b.bigT > 0 && (b.bigT -= dt) <= 0) b.r = 3;
+    if (b.bigT > 0 && (b.bigT -= dt) <= 0) b.r = 2.6;
     const dist = Math.hypot(b.vx, b.vy) * dt, steps = Math.max(1, Math.ceil(dist / 2));   // small steps so the ball never skips a brick
     for (let s = 0; s < steps; s++) stepBall(b, dt / steps);
     if (Math.abs(b.vy) < 60) b.vy = b.vy < 0 ? -60 : 60;
@@ -214,7 +283,7 @@ function update(dt) {
     if (lives <= 0) { state = 'over'; timer = 0; if (score > best) { best = score; save('bbt_best', best); } }
     else { resetBall(); state = 'ready'; flash(lives + (lives === 1 ? ' LIFE LEFT' : ' LIVES LEFT'), C.red); }
   }
-  if (broken >= total * 0.95) { const bonus = 500 + lives * 200; score += bonus; state = 'levelup'; timer = 0; if (score > best) { best = score; save('bbt_best', best); }
+  if (broken >= total - Math.max(3, Math.floor(total * 0.005))) { const bonus = 500 + lives * 200; score += bonus; state = 'levelup'; timer = 0; if (score > best) { best = score; save('bbt_best', best); }
     tone(660, 0.1, 'triangle', 0.08); setTimeout(() => tone(990, 0.15, 'triangle', 0.08), 120); }
 }
 
@@ -242,7 +311,7 @@ function draw() {
   txt(String(score), 12, 22, 20, '#fff', 'left');
   txt('LV ' + (level + 1), 110, 22, 14, '#cbd5e1', 'left', 700);
   txt('♥'.repeat(Math.max(0, lives)), 160, 22, 15, C.red, 'left');
-  const pct = total ? Math.min(100, Math.floor(broken / (total * 0.95) * 100)) : 0;
+  const pct = total ? Math.min(100, Math.floor(broken / total * 100)) : 0;
   ctx.fillStyle = '#333'; ctx.fillRect(218, 17, 90, 10); ctx.fillStyle = C.yellow; ctx.fillRect(218, 17, 0.9 * pct, 10);
   txt(pct + '%', 263, 22, 9, '#000', 'center', 800);
   ctx.fillStyle = '#222'; [BTN_SOUND, BTN_PAUSE].forEach(b => ctx.fillRect(b.x, b.y, b.w, b.h));
@@ -254,7 +323,7 @@ function draw() {
   const blink = Math.floor(timer * 2) % 2 === 0;
   const panel = (title, lines, sub) => { ctx.fillStyle = 'rgba(0,0,0,.78)'; ctx.fillRect(0, 0, W, H); txt(title, W / 2, H / 2 - 80, 36);
     lines.forEach((l, i) => txt(l, W / 2, H / 2 - 24 + i * 30, 17, '#ccc', 'center', 600)); if (sub && blink) txt(sub, W / 2, H / 2 + 110, 18, C.yellow); };
-  if (state === 'menu') panel('BRICK BREAKER', ['Break thousands of tiny bricks', 'Yellow = 2 hits  •  Grey = 1 hit', 'Green: multi-ball  •  Red: bomb  •  Blue: big ball', 'Best: ' + best], 'TAP TO START');
+  if (state === 'menu') panel('BRICK BREAKER', ['Grey walls can\'t be broken', 'Aim the ball into the narrow tunnel', 'Green: multi-ball  •  Red: bomb  •  Blue: big ball', 'Unlimited levels  •  Best: ' + best + '  •  Lv ' + (load('bbt_lvl', 0) + 1)], 'TAP TO START');
   if (state === 'pause') panel('PAUSED', ['Score: ' + score], 'Tap to continue');
   if (state === 'levelup') panel('LEVEL ' + (level + 1) + ' CLEAR!', ['Score: ' + score], 'Tap for next level');
   if (state === 'over') panel('GAME OVER', ['Score: ' + score, 'Level: ' + (level + 1), 'Best: ' + best], 'Tap to continue');
@@ -270,7 +339,7 @@ function loop(now) {
   draw(); requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-window.__bb = { get state() { return state; }, get score() { return score; }, get broken() { return broken; }, get total() { return total; }, get balls() { return balls; }, newGame, launch, paddle };
+window.__bb = { get state() { return state; }, get score() { return score; }, get broken() { return broken; }, get total() { return total; }, get balls() { return balls; }, get tunnelXs() { return tunnelXs; }, newGame, launch, paddle };
 })();
 </script>
 </body>
