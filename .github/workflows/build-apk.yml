@@ -1,4 +1,4 @@
-name: Build APK
+name: Build APK and Play Store bundle
 
 on:
   push:
@@ -20,24 +20,22 @@ jobs:
         with:
           gradle-version: '8.14.3'
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Build test APK and unsigned Play Store bundle
+        run: gradle assembleDebug bundleRelease --no-daemon
 
-      - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk BrickBreaker-v6.3-build-${{ github.run_number }}.apk
+      - name: Rename files
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk TunnelRush-v1.0-build-${{ github.run_number }}.apk
+          cp app/build/outputs/bundle/release/app-release.aab TunnelRush-v1.0-build-${{ github.run_number }}-unsigned.aab
 
-      - name: Upload APK (Artifacts)
-        uses: actions/upload-artifact@v4
-        with:
-          name: BrickBreaker-APK
-          path: BrickBreaker-v6.3-build-${{ github.run_number }}.apk
-
-      - name: Publish release (easy phone download)
+      - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: Brick Breaker v6.3 (build ${{ github.run_number }})
-          files: BrickBreaker-v6.3-build-${{ github.run_number }}.apk
+          name: Brick Breaker Tunnel Rush v1.0 (build ${{ github.run_number }})
+          files: |
+            TunnelRush-v1.0-build-${{ github.run_number }}.apk
+            TunnelRush-v1.0-build-${{ github.run_number }}-unsigned.aab
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
