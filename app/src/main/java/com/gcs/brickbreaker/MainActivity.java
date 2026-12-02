@@ -9,6 +9,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.WebSettings;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
 public class MainActivity extends Activity {
@@ -27,6 +28,10 @@ public class MainActivity extends Activity {
         s.setMediaPlaybackRequiresUserGesture(false);
         web.setVerticalScrollBarEnabled(false);
         web.setHorizontalScrollBarEnabled(false);
+        web.addJavascriptInterface(new Object() {
+            @JavascriptInterface
+            public void exitGame() { runOnUiThread(() -> finishAndRemoveTask()); }   // EXIT button on the main menu
+        }, "Android");
         setContentView(web);
         web.loadUrl("file:///android_asset/index.html");
         hideSystemBars();
