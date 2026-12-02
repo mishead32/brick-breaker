@@ -10,8 +10,8 @@ android {
         applicationId "com.gcs.brickbreaker"
         minSdk 26
         targetSdk 36
-        versionCode 17
-        versionName "1.6"
+        versionCode 18
+        versionName "1.7"
     }
 
     // A fixed key for the test APKs on GitHub, so a new version installs as an update over the old one.
