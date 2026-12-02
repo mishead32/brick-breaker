@@ -108,7 +108,7 @@ function drawBlock(b) {
 
 // ---------- unlimited level generator (same level number = same design every time) ----------
 function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
-const SHAPE_NAMES = ['box', 'round', 'circle', 'diamond', 'heart', 'arch', 'twin', 'cross', 'wave', 'blob'];
+const SHAPE_NAMES = ['box', 'round', 'circle', 'diamond', 'heart', 'arch', 'hexagon', 'cross', 'capsule', 'octagon', 'wave', 'triangle'];   // solid single-body shapes only
 function shapeFn(kind, R) {
   const a = 0.75 + R() * 0.25, b = 0.7 + R() * 0.3;            // random size factors
   switch (kind) {
@@ -119,6 +119,10 @@ function shapeFn(kind, R) {
     case 'heart': return (u, v) => { const x = u * 1.25, y = -v * 1.25 + 0.25; const q = x * x + y * y - 1; return q * q * q - x * x * y * y * y < 0; };
     case 'arch': return (u, v) => (v < 0 ? u * u + v * v < 0.95 : Math.abs(u) < 0.97 && v < 0.85) && !(Math.abs(u) < 0.32 && v > 0.35);
     case 'twin': return (u, v) => Math.hypot(u + 0.45, v + 0.15) < 0.5 || Math.hypot(u - 0.45, v - 0.1) < 0.5 || (Math.abs(v) < 0.18 && Math.abs(u) < 0.6);
+    case 'hexagon': return (u, v) => Math.abs(v) < 0.95 && Math.abs(u) < 0.98 - Math.abs(v) * 0.45;
+    case 'capsule': return (u, v) => { const k = 0.6; const dy = Math.max(Math.abs(v) - (1 - k), 0); return (u * u) / 0.95 + (dy * dy) / (k * k) < 1; };
+    case 'octagon': return (u, v) => Math.abs(u) < 0.97 && Math.abs(v) < 0.97 && Math.abs(u) + Math.abs(v) < 1.45;
+    case 'triangle': return (u, v) => v > -0.95 && v < 0.9 && Math.abs(u) < (v + 0.95) * 0.55;
     case 'cross': return (u, v) => (Math.abs(u) < 0.36 && Math.abs(v) < 0.95) || (Math.abs(v) < 0.33 && Math.abs(u) < 0.95);
     case 'wave': return (u, v) => Math.abs(u) < 0.95 && v > -0.9 + 0.18 * Math.sin(u * 7) && v < 0.75 + 0.15 * Math.sin(u * 5 + 1);
     default: { const p = Array.from({ length: 5 }, () => [R() * 1.2 - 0.6, R() * 1.0 - 0.5, 0.35 + R() * 0.25]);
@@ -129,7 +133,7 @@ function buildLevel(n) {
   const R = rng(9001 + n * 7919);
   const kind = n < SHAPE_NAMES.length ? SHAPE_NAMES[n] : SHAPE_NAMES[Math.floor(R() * SHAPE_NAMES.length)];
   const shape = shapeFn(kind, R);
-  const SHELL = 1, TW = 3;                   // shell thickness, tunnel width (cells)
+  const SHELL = 1, TW = 2;                   // shell thickness, tunnel width (cells) — same as levels 1-6
   const LINE = 1;                                                      // grey lining either side of the tunnel
   cells = new Uint8Array(COLS * ROWS);
   const inMask = new Uint8Array(COLS * ROWS);
