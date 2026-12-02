@@ -129,7 +129,7 @@ function buildLevel(n) {
   const R = rng(9001 + n * 7919);
   const kind = n < SHAPE_NAMES.length ? SHAPE_NAMES[n] : SHAPE_NAMES[Math.floor(R() * SHAPE_NAMES.length)];
   const shape = shapeFn(kind, R);
-  const SHELL = 1, TW = 2;                   // shell thickness, tunnel width (cells)
+  const SHELL = 1, TW = 3;                   // shell thickness, tunnel width (cells)
   const LINE = 1;                                                      // grey lining either side of the tunnel
   cells = new Uint8Array(COLS * ROWS);
   const inMask = new Uint8Array(COLS * ROWS);
@@ -188,7 +188,7 @@ function buildLevel(n) {
     path.forEach(([pc, pr]) => { for (let dr = -half; dr <= TW - 1 - half; dr++) for (let dc = -half; dc <= TW - 1 - half; dc++) { const cc = pc + dc, rr = pr + dr;
       if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; cells[idx(cc, rr)] = 0; } });
     // a small open room at the end of the tunnel, so the ball rattles around inside before it can find the way out
-    { const [ec, er] = path[path.length - 1], rw = 3 + Math.floor(R() * 2), rh = 2 + Math.floor(R() * 2);
+    { const [ec, er] = path[path.length - 1], rw = 4 + Math.floor(R() * 2), rh = 3 + Math.floor(R() * 2);
       for (let dr = -rh * 2; dr <= 0; dr++) for (let dc = -rw; dc <= rw; dc++) { if ((dc * dc) / (rw * rw) + ((dr + rh) * (dr + rh)) / (rh * rh) > 1) continue;
         const cc = ec + dc, rr = er + dr; if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const k = idx(cc, rr); if (cells[k] && cells[k] !== 9) cells[k] = 0; } }
   }
@@ -230,17 +230,38 @@ function ensureReachable() {
     while (stack.length) { const k = stack.pop(), c = k % COLS, r = (k / COLS) | 0;
       [[c - 1, r], [c + 1, r], [c, r - 1], [c, r + 1]].forEach(([cc, rr]) => { if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) return; const j = idx(cc, rr);
         if (!comp[j] && cells[j] !== 9) { comp[j] = 1; stack.push(j); } }); }
-    // shortest path through grey from the pocket to any reachable cell
+    // 1) best: a straight tunnel, 3 cells wide, from the bottom of the pocket down to the open area
+    let best = null;
+    for (let c = 1; c < COLS - 1; c++) {
+      let low = -1; for (let r = ROWS - 1; r >= 0; r--) if (comp[idx(c, r)] && comp[idx(c - 1, r)] && comp[idx(c + 1, r)]) { low = r; break; }
+      if (low < 0) continue;
+      let len = 0, ok = false;
+      for (let r = low + 1; r < ROWS; r++) {
+        let open = true, blockedByOther = false;
+        for (let cc = c - 1; cc <= c + 1; cc++) { const j = idx(cc, r); if (!R[j]) open = false; if (cells[j] !== 9 && cells[j] !== 0 && !R[j] && !comp[j]) blockedByOther = true; }
+        if (blockedByOther) break;
+        if (open) { ok = true; break; }
+        len++;
+        if (r === ROWS - 1) ok = true;
+      }
+      if (ok) { const score = len + Math.abs(c - COLS / 2) * 0.05; if (!best || score < best.score) best = { c, low, score }; }
+    }
+    if (best) {
+      for (let r = best.low + 1; r < ROWS; r++) { let reached = true;
+        for (let cc = best.c - 1; cc <= best.c + 1; cc++) { const j = idx(cc, r); if (!R[j]) reached = false; if (cells[j] === 9) cells[j] = 0; }
+        if (reached) break; }
+      continue;
+    }
+    // 2) fallback: shortest path through grey to any reachable cell, carved 3 cells wide
     const prev = new Int32Array(COLS * ROWS).fill(-2), q = []; let head = 0, hit = -1;
     for (let k = 0; k < cells.length; k++) if (comp[k]) { prev[k] = -1; q.push(k); }
     while (head < q.length && hit < 0) { const k = q[head++], c = k % COLS, r = (k / COLS) | 0;
       for (const [cc, rr] of [[c, r + 1], [c - 1, r], [c + 1, r], [c, r - 1]]) { if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const j = idx(cc, rr);
         if (prev[j] !== -2) continue; prev[j] = k;
         if (R[j]) { hit = j; break; } if (cells[j] === 9) q.push(j); } }
-    if (hit < 0) { for (let k = 0; k < cells.length; k++) if (comp[k] && cells[k] !== 0) cells[k] = 9; continue; }   // cannot open: turn pocket grey
-    // carve the path 2 cells wide
+    if (hit < 0) { for (let k = 0; k < cells.length; k++) if (comp[k] && cells[k] !== 0) cells[k] = 9; continue; }
     for (let k = prev[hit]; k >= 0 && !comp[k]; k = prev[k]) { const c = k % COLS, r = (k / COLS) | 0;
-      for (const [cc, rr] of [[c, r], [c + 1, r], [c, r + 1], [c + 1, r + 1]]) { if (cc >= COLS || rr >= ROWS) continue; const j = idx(cc, rr); if (cells[j] === 9) cells[j] = 0; } }
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) { const cc = c + dc, rr = r + dr; if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const j = idx(cc, rr); if (cells[j] === 9) cells[j] = 0; } }
   }
 }
 
