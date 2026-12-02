@@ -297,7 +297,7 @@ let state = 'menu', level = 0, score = 0, lives = 3, best = load('bbt_best', 0),
 let balls = [], parts = [];
 const paddle = { x: W / 2, w: 74, target: W / 2 };
 function mkBall(x, y, vx, vy, r = 3.4) { return { x, y, vx, vy, r, stuck: false, bigT: 0, run: 0 }; }
-function speed() { return Math.min(700, 430 + level * 12); }                // px per second
+function speed() { return Math.min(400, 340 + level * 3); }                 // px per second: calm, rises only slightly with level
 function paddleW() { return Math.max(44, 70 - level * 1.5); }
 function newGame() { level = load('bbt_lvl', 0); score = 0; lives = 3; startLevel(); }
 function clearFx() { shieldT = fireT = slowT = wideT = bigT = 0; drops = []; paddle.w = paddleW(); }
@@ -370,7 +370,7 @@ function stepBall(b, dt) {
   const pl = paddle.x - paddle.w / 2;
   if (b.vy > 0 && b.y + b.r >= PADDLE_Y && b.y + b.r <= PADDLE_Y + 10 && b.x >= pl - b.r && b.x <= pl + paddle.w + b.r) {
     const rel = Math.max(-1, Math.min(1, (b.x - paddle.x) / (paddle.w / 2))), ang = -Math.PI / 2 + rel * 1.05;
-    const s = Math.min(800, Math.hypot(b.vx, b.vy) * 1.004);                 // a little faster on every paddle hit
+    const s = speed();                                                     // same speed after every paddle hit (no build-up)
     b.vx = Math.cos(ang) * s; b.vy = Math.sin(ang) * s; b.y = PADDLE_Y - b.r; if (b.run >= 20) flash('+' + b.run + ' BRICKS!', C.yellow); b.run = 0; tone(330, 0.04, 'triangle', 0.06);
   }
   if (shieldT > 0 && b.vy > 0 && b.y + b.r >= SHIELD_Y) { b.y = SHIELD_Y - b.r; b.vy = -Math.abs(b.vy); tone(500, 0.04, 'triangle', 0.05); }
