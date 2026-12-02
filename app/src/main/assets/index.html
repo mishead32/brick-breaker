@@ -203,9 +203,47 @@ function buildLevel(n) {
     const id = blocks.length; blocks.push({ c, r, type: pickGift(R), alive: true });
     for (let dr = 0; dr < BS; dr++) for (let dc = 0; dc < BS; dc++) { cells[idx(c + dc, r + dr)] = 30; blockOf[idx(c + dc, r + dr)] = id; }
   }
+  ensureReachable();
   total = 0; for (let i = 0; i < cells.length; i++) if (cells[i] && cells[i] !== 9) total++;
   broken = 0; redrawGrid();
 }
+
+// ---- make sure every brick can be reached by the ball ----
+// The ball reaches a brick if there is a path of non-grey cells from the open area to it (bricks can be broken on the way).
+// Any pocket of bricks sealed off by grey gets a 2-cell-wide opening cut through the grey towards the open area.
+function reachMap() {
+  const R = new Uint8Array(COLS * ROWS), q = [];
+  const seed = (c, r) => { const k = idx(c, r); if (cells[k] !== 9 && !R[k]) { R[k] = 1; q.push(k); } };
+  for (let c = 0; c < COLS; c++) if (cells[idx(c, ROWS - 1)] === 0) seed(c, ROWS - 1);
+  for (let r = 0; r < ROWS; r++) { if (cells[idx(0, r)] === 0) seed(0, r); if (cells[idx(COLS - 1, r)] === 0) seed(COLS - 1, r); }
+  while (q.length) { const k = q.pop(), c = k % COLS, r = (k / COLS) | 0;
+    if (c > 0) seed(c - 1, r); if (c < COLS - 1) seed(c + 1, r); if (r > 0) seed(c, r - 1); if (r < ROWS - 1) seed(c, r + 1); }
+  return R;
+}
+function ensureReachable() {
+  for (let pass = 0; pass < 30; pass++) {
+    const R = reachMap(); let start = -1;
+    for (let k = 0; k < cells.length; k++) if (cells[k] && cells[k] !== 9 && !R[k]) { start = k; break; }
+    if (start < 0) return;                                        // everything reachable
+    // the sealed pocket (all non-grey cells connected to start)
+    const comp = new Uint8Array(COLS * ROWS), stack = [start]; comp[start] = 1;
+    while (stack.length) { const k = stack.pop(), c = k % COLS, r = (k / COLS) | 0;
+      [[c - 1, r], [c + 1, r], [c, r - 1], [c, r + 1]].forEach(([cc, rr]) => { if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) return; const j = idx(cc, rr);
+        if (!comp[j] && cells[j] !== 9) { comp[j] = 1; stack.push(j); } }); }
+    // shortest path through grey from the pocket to any reachable cell
+    const prev = new Int32Array(COLS * ROWS).fill(-2), q = []; let head = 0, hit = -1;
+    for (let k = 0; k < cells.length; k++) if (comp[k]) { prev[k] = -1; q.push(k); }
+    while (head < q.length && hit < 0) { const k = q[head++], c = k % COLS, r = (k / COLS) | 0;
+      for (const [cc, rr] of [[c, r + 1], [c - 1, r], [c + 1, r], [c, r - 1]]) { if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const j = idx(cc, rr);
+        if (prev[j] !== -2) continue; prev[j] = k;
+        if (R[j]) { hit = j; break; } if (cells[j] === 9) q.push(j); } }
+    if (hit < 0) { for (let k = 0; k < cells.length; k++) if (comp[k] && cells[k] !== 0) cells[k] = 9; continue; }   // cannot open: turn pocket grey
+    // carve the path 2 cells wide
+    for (let k = prev[hit]; k >= 0 && !comp[k]; k = prev[k]) { const c = k % COLS, r = (k / COLS) | 0;
+      for (const [cc, rr] of [[c, r], [c + 1, r], [c, r + 1], [c + 1, r + 1]]) { if (cc >= COLS || rr >= ROWS) continue; const j = idx(cc, rr); if (cells[j] === 9) cells[j] = 0; } }
+  }
+}
+
 function hitCell(c, r, ball) {          // returns 0 nothing, 1 solid (bounce), 2 broke a brick
   if (c < 0 || r < 0 || c >= COLS || r >= ROWS) return 0;
   const i = idx(c, r), v = cells[i]; if (!v) return 0;
@@ -460,7 +498,7 @@ function loop(now) {
   draw(); requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-window.__bb = { get state() { return state; }, get score() { return score; }, get broken() { return broken; }, get total() { return total; }, get balls() { return balls; }, get tunnelXs() { return tunnelXs; }, gift(t) { applyGift(t); }, testDrops() { ['x3','plus3','star','wide','shield','life'].forEach((t,i)=>drops.push({x:60+i*55,y:PADDLE_Y-120-i*25,type:t,t:0})); }, newGame, launch, paddle };
+window.__bb = { get state() { return state; }, get score() { return score; }, get broken() { return broken; }, get total() { return total; }, get balls() { return balls; }, get tunnelXs() { return tunnelXs; }, check(n) { buildLevel(n); const R = reachMap(); let bad = 0; for (let k = 0; k < cells.length; k++) if (cells[k] && cells[k] !== 9 && !R[k]) bad++; return [total, bad]; }, gift(t) { applyGift(t); }, testDrops() { ['x3','plus3','star','wide','shield','life'].forEach((t,i)=>drops.push({x:60+i*55,y:PADDLE_Y-120-i*25,type:t,t:0})); }, newGame, launch, paddle };
 })();
 </script>
 </body>
