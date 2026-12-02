@@ -129,7 +129,7 @@ function buildLevel(n) {
   const R = rng(9001 + n * 7919);
   const kind = n < SHAPE_NAMES.length ? SHAPE_NAMES[n] : SHAPE_NAMES[Math.floor(R() * SHAPE_NAMES.length)];
   const shape = shapeFn(kind, R);
-  const SHELL = 1, TW = 3;                   // shell thickness, tunnel width (cells)
+  const SHELL = 1, TW = 4;                   // shell thickness, tunnel width (cells)
   const LINE = 1;                                                      // grey lining either side of the tunnel
   cells = new Uint8Array(COLS * ROWS);
   const inMask = new Uint8Array(COLS * ROWS);
@@ -188,10 +188,11 @@ function buildLevel(n) {
     path.forEach(([pc, pr]) => { for (let dr = -half; dr <= TW - 1 - half; dr++) for (let dc = -half; dc <= TW - 1 - half; dc++) { const cc = pc + dc, rr = pr + dr;
       if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; cells[idx(cc, rr)] = 0; } });
     // a small open room at the end of the tunnel, so the ball rattles around inside before it can find the way out
-    { const [ec, er] = path[path.length - 1], rw = 4 + Math.floor(R() * 2), rh = 3 + Math.floor(R() * 2);
+    { const [ec, er] = path[path.length - 1], rw = 5 + Math.floor(R() * 2), rh = 4 + Math.floor(R() * 2);
       for (let dr = -rh * 2; dr <= 0; dr++) for (let dc = -rw; dc <= rw; dc++) { if ((dc * dc) / (rw * rw) + ((dr + rh) * (dr + rh)) / (rh * rh) > 1) continue;
         const cc = ec + dc, rr = er + dr; if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const k = idx(cc, rr); if (cells[k] && cells[k] !== 9) cells[k] = 0; } }
   }
+  ensurePractical(TW, LINE);
   // gift blocks: 3x3 bricks with a clear icon, placed only where all 9 cells are yellow
   blocks = []; blockOf = new Int16Array(COLS * ROWS).fill(-1);
   let yellow = 0; for (let i = 0; i < cells.length; i++) if (cells[i] === 2) yellow++;
@@ -206,6 +207,60 @@ function buildLevel(n) {
   ensureReachable();
   total = 0; for (let i = 0; i < cells.length; i++) if (cells[i] && cells[i] !== 9) total++;
   broken = 0; redrawGrid();
+}
+
+// ---- practical levels: no brick may be buried too deep away from open space ----
+// "Open space" = empty cells the ball can fly through without breaking anything.
+// If some bricks are more than MAX_DEPTH bricks away from open space, a wide straight tunnel with a room
+// is carved up from the bottom into the middle of that area.
+const MAX_DEPTH = 11;
+function depthMap() {
+  const O = new Uint8Array(COLS * ROWS), q = [];
+  const open = (c, r) => { const k = idx(c, r); if (cells[k] === 0 && !O[k]) { O[k] = 1; q.push(k); } };
+  for (let c = 0; c < COLS; c++) open(c, ROWS - 1);
+  for (let r = 0; r < ROWS; r++) { open(0, r); open(COLS - 1, r); }
+  for (let h = 0; h < q.length; h++) { const k = q[h], c = k % COLS, r = (k / COLS) | 0;
+    if (c > 0) open(c - 1, r); if (c < COLS - 1) open(c + 1, r); if (r > 0) open(c, r - 1); if (r < ROWS - 1) open(c, r + 1); }
+  const D = new Int16Array(COLS * ROWS).fill(9999), dq = [];
+  for (let k = 0; k < cells.length; k++) if (O[k]) { D[k] = 0; dq.push(k); }
+  for (let h = 0; h < dq.length; h++) { const k = dq[h], c = k % COLS, r = (k / COLS) | 0;
+    for (const [cc, rr] of [[c - 1, r], [c + 1, r], [c, r - 1], [c, r + 1]]) { if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const j = idx(cc, rr);
+      if (cells[j] === 9 || D[j] <= D[k] + 1) continue; D[j] = D[k] + 1; dq.push(j); } }
+  return D;
+}
+function carveStraight(c, rEnd, TW, LINE) {
+  const half = Math.floor(TW / 2), lineR = half + LINE;
+  c = Math.max(half + LINE + 1, Math.min(COLS - TW + half - LINE - 1, c));
+  for (let r = ROWS - 1; r >= rEnd; r--) {            // grey lining (only turns bricks grey, never blocks other tunnels)
+    if (r <= rEnd + TW) break;
+    for (let dc = -lineR; dc <= TW - 1 - half + LINE; dc++) { const cc = c + dc; if (cc < 0 || cc >= COLS) continue; const k = idx(cc, r); if (cells[k] && cells[k] !== 9) cells[k] = 9; } }
+  for (let r = ROWS - 1; r >= rEnd; r--) for (let dc = -half; dc <= TW - 1 - half; dc++) { const cc = c + dc; if (cc >= 0 && cc < COLS) cells[idx(cc, r)] = 0; }
+  const rw = 5, rh = 4;                                  // room at the end
+  for (let dr = -rh * 2; dr <= 0; dr++) for (let dc = -rw; dc <= rw; dc++) { if ((dc * dc) / (rw * rw) + ((dr + rh) * (dr + rh)) / (rh * rh) > 1) continue;
+    const cc = c + dc, rr = rEnd + dr; if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const k = idx(cc, rr); if (cells[k] && cells[k] !== 9) cells[k] = 0; }
+}
+// A "lobe" = a wide part of the shape (cells with no grey within 2 cells). Every lobe must have its own way in:
+// open space must reach right up to it, not only through a long or narrow path of bricks.
+function buriedLobes() {
+  const D = depthMap(), E = new Uint8Array(COLS * ROWS), out = [];
+  for (let r = 2; r < ROWS - 2; r++) for (let c = 2; c < COLS - 2; c++) { let ok = true;
+    for (let dr = -2; dr <= 2 && ok; dr++) for (let dc = -2; dc <= 2 && ok; dc++) if (cells[idx(c + dc, r + dr)] === 9) ok = false;
+    if (ok && cells[idx(c, r)] !== 0) E[idx(c, r)] = 1; }
+  const seen = new Uint8Array(COLS * ROWS);
+  for (let k0 = 0; k0 < cells.length; k0++) { if (!E[k0] || seen[k0]) continue;
+    const st = [k0]; seen[k0] = 1; let n = 0, sc = 0, sr = 0, minD = 9999;
+    while (st.length) { const k = st.pop(), c = k % COLS, r = (k / COLS) | 0; n++; sc += c; sr += r; minD = Math.min(minD, D[k]);
+      for (const [cc, rr] of [[c - 1, r], [c + 1, r], [c, r - 1], [c, r + 1]]) { const j = idx(cc, rr); if (cc >= 0 && rr >= 0 && cc < COLS && rr < ROWS && E[j] && !seen[j]) { seen[j] = 1; st.push(j); } } }
+    if (n >= 25 && minD > 3) out.push({ c: Math.round(sc / n), r: Math.round(sr / n), n, minD });
+  }
+  return out;
+}
+function ensurePractical(TW, LINE) {
+  for (let pass = 0; pass < 8; pass++) {
+    const lobes = buriedLobes(); if (!lobes.length) return;
+    lobes.sort((a, b) => b.n - a.n);
+    carveStraight(lobes[0].c, lobes[0].r, TW, LINE);     // biggest buried lobe first, then re-check
+  }
 }
 
 // ---- make sure every brick can be reached by the ball ----
@@ -567,7 +622,7 @@ function loop(now) {
   draw(); requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-window.__bb = { get state() { return state; }, get score() { return score; }, get broken() { return broken; }, get total() { return total; }, get balls() { return balls; }, get tunnelXs() { return tunnelXs; }, check(n) { buildLevel(n); const R = reachMap(); let bad = 0; for (let k = 0; k < cells.length; k++) if (cells[k] && cells[k] !== 9 && !R[k]) bad++; return [total, bad]; }, gift(t) { applyGift(t); }, testDrops() { ['x3','plus3','star','wide','shield','life'].forEach((t,i)=>drops.push({x:60+i*55,y:PADDLE_Y-120-i*25,type:t,t:0})); }, newGame, launch, paddle };
+window.__bb = { get state() { return state; }, get score() { return score; }, get broken() { return broken; }, get total() { return total; }, get balls() { return balls; }, get tunnelXs() { return tunnelXs; }, check(n) { buildLevel(n); const R = reachMap(); let bad = 0; for (let k = 0; k < cells.length; k++) if (cells[k] && cells[k] !== 9 && !R[k]) bad++; return [total, bad, buriedLobes().length, 0]; }, gift(t) { applyGift(t); }, testDrops() { ['x3','plus3','star','wide','shield','life'].forEach((t,i)=>drops.push({x:60+i*55,y:PADDLE_Y-120-i*25,type:t,t:0})); }, newGame, launch, paddle };
 })();
 </script>
 </body>
