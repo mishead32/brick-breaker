@@ -10,11 +10,25 @@ android {
         applicationId "com.gcs.brickbreaker"
         minSdk 26
         targetSdk 36
-        versionCode 12
-        versionName "1.1"
+        versionCode 13
+        versionName "1.2"
+    }
+
+    // A fixed key for the test APKs on GitHub, so a new version installs as an update over the old one.
+    // (This is NOT the Play Store upload key; that one stays private.)
+    signingConfigs {
+        sideload {
+            storeFile file('sideload.keystore')
+            storePassword 'tunnelrush'
+            keyAlias 'sideload'
+            keyPassword 'tunnelrush'
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig signingConfigs.sideload
+        }
         release {
             minifyEnabled false
         }
