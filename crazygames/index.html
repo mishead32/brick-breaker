@@ -1,0 +1,682 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Brick Breaker: Tunnel Rush</title>
+<script>window.CG_BUILD = true;</script>
+<script src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>
+
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; background:#000; touch-action:none; -webkit-user-select:none; user-select:none;
+    -webkit-tap-highlight-color:transparent; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:#fff; }
+  canvas { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); display:block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+'use strict';
+// ---------- layout (logical pixels, portrait) ----------
+const W = 400; let H = 760;
+const CELL = 8, FRAME = 0, TOPBAR = 44;            // brick size, side frame, HUD height
+const COLS = Math.floor((W - FRAME * 2) / CELL);    // 78 columns
+const GX = Math.floor((W - COLS * CELL) / 2);       // grid left edge
+const GY = TOPBAR + 8;                              // grid top edge (just under the red line)
+let ROWS = 100, PADDLE_Y = 560, SHIELD_Y = 640;
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+let scale = 1, dpr = 1;
+const grid = document.createElement('canvas'), gctx = grid.getContext('2d');   // bricks are drawn once here, then only changed cells are redrawn
+
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 3);
+  H = Math.round(Math.max(640, Math.min(900, W * window.innerHeight / Math.max(1, window.innerWidth))));
+  PADDLE_Y = H - 205; SHIELD_Y = H - 120;
+  ROWS = Math.floor((H * 0.55 - GY) / CELL);
+  scale = Math.min(window.innerWidth / W, window.innerHeight / H);
+  cv.style.width = Math.floor(W * scale) + 'px'; cv.style.height = Math.floor(H * scale) + 'px';
+  cv.width = Math.floor(W * scale * dpr); cv.height = Math.floor(H * scale * dpr);
+  ctx.setTransform(cv.width / W, 0, 0, cv.height / H, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+}
+window.addEventListener('resize', () => { const r = ROWS; resize(); if (ROWS !== r && state === 'menu') buildLevel(level); else redrawGrid(); });
+
+// ---------- storage / sound ----------
+// ---------- CrazyGames build (set by crazygames/index.html; the phone app leaves it off) ----------
+const CG = !!window.CG_BUILD;
+let sdk = null, adPlaying = false, sdkMuted = false;
+function store() { return (sdk && sdk.data) ? sdk.data : localStorage; }
+function load(k, d) { try { const v = store().getItem(k); return v === null || v === undefined ? d : JSON.parse(v); } catch (e) { return d; } }
+function save(k, v) { try { store().setItem(k, JSON.stringify(v)); } catch (e) {} }
+const cg = {
+  start() { try { sdk && sdk.game.gameplayStart(); } catch (e) {} },
+  stop()  { try { sdk && sdk.game.gameplayStop(); } catch (e) {} },
+  happy() { try { sdk && sdk.game.happytime(); } catch (e) {} },
+  ad(type, onDone, onFail) {
+    if (!sdk) { (onFail || onDone)(); return; }
+    const end = ok => { adPlaying = false; ok ? onDone() : (onFail || onDone)(); };
+    try { sdk.ad.requestAd(type, { adStarted: () => { adPlaying = true; }, adFinished: () => end(true), adError: () => end(false) }); }
+    catch (e) { end(false); }
+  },
+};
+let actx = null, soundOn = load('bbt_sound', true), lastClick = 0;
+function au() { try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); } catch (e) {} return actx; }
+function tone(f, dur = 0.04, type = 'square', vol = 0.05) {
+  if (!soundOn || adPlaying || sdkMuted) return; const a = au(); if (!a) return;
+  const o = a.createOscillator(), g = a.createGain(); o.type = type; o.frequency.value = f;
+  g.gain.setValueAtTime(vol, a.currentTime); g.gain.exponentialRampToValueAtTime(0.0001, a.currentTime + dur);
+  o.connect(g); g.connect(a.destination); o.start(); o.stop(a.currentTime + dur);
+}
+function click(f) { const n = performance.now(); if (n - lastClick < 28) return; lastClick = n; tone(f, 0.025, 'square', 0.035); }
+function buzz(ms) { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} }
+
+// ---------- colours ----------
+const C = { bg: '#1c1c1c', frame: '#1c1c1c', gap: '#5e2a10', yellow: '#b4511c', yellowHi: '#c2602a', gray: '#9a9a9a', grayHi: '#b4b4b4', grayGap: '#5a5a5a',
+  steel: '#55606e', green: '#22c55e', red: '#ef4444', blue: '#38bdf8', paddle: '#f77a52', line: '#c0503a' };
+
+// ---------- bricks ----------
+// cell values: 0 empty, 2 yellow (breakable), 9 grey shell (unbreakable), 21 green (multi-ball), 22 red (bomb), 23 blue (big ball)
+let cells = new Uint8Array(0), total = 0, broken = 0, tunnelInfo = '', tunnelXs = [];
+const idx = (c, r) => r * COLS + c;
+function drawCell(c, r) {
+  const v = cells[idx(c, r)], s = CELL * scale * dpr, px = c * CELL * scale * dpr, py = r * CELL * scale * dpr;
+  if (!v) { gctx.fillStyle = C.bg; gctx.fillRect(px, py, s + 0.5, s + 0.5); return; }
+  if (v === 30) { drawBlock(blocks[blockOf[idx(c, r)]]); return; }
+  gctx.fillStyle = v === 9 ? C.grayGap : C.gap; gctx.fillRect(px, py, s + 0.5, s + 0.5);
+  const col = v === 2 ? C.yellow : v === 9 ? C.gray : v === 21 ? C.green : v === 22 ? C.red : C.blue;
+  const hi = v === 2 ? C.yellowHi : v === 9 ? C.grayHi : col;
+  gctx.fillStyle = col; gctx.fillRect(px + s * 0.1, py + s * 0.1, s * 0.8, s * 0.8);
+  gctx.fillStyle = hi; gctx.fillRect(px + s * 0.1, py + s * 0.1, s * 0.8, s * 0.12);
+}
+function redrawGrid() {
+  grid.width = Math.ceil(COLS * CELL * scale * dpr); grid.height = Math.ceil(ROWS * CELL * scale * dpr);
+  gctx.fillStyle = C.bg; gctx.fillRect(0, 0, grid.width, grid.height);
+  if (cells.length !== COLS * ROWS) return;
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (cells[idx(c, r)]) drawCell(c, r);
+}
+
+// ---------- gifts (shown as big icon bricks; break one and the gift falls — catch it with the paddle) ----------
+const GIFTS = {
+  x3:     { label: 'x3',  name: 'x3',        col: '#9acd32', w: 26 },
+  plus3:  { label: '+3',  name: '+3 BALLS',  col: '#22c1e6', w: 16 },
+  star:   { label: '★',   name: 'FIRE BALL', col: '#f5b301', w: 9, star: true },
+  wide:   { label: '«-»', name: 'WIDE',      col: '#15803d', w: 12 },
+  shield: { label: '▁',   name: 'SHIELD',    col: '#3b82f6', w: 9 },
+  big:    { label: '●',   name: 'BIG BALL',  col: '#8b5cf6', w: 7 },
+  slow:   { label: '◷',   name: 'SLOW',      col: '#14b8a6', w: 6 },
+  life:   { label: '♥',   name: '+1 LIFE',   col: '#ec4899', w: 3 },
+  shrink: { label: '»-«', name: 'SHRINK!',   col: '#b91c1c', w: 5 },
+};
+const GIFT_KEYS = Object.keys(GIFTS);
+let blocks = [], blockOf = new Int16Array(0), drops = [];
+function pickGift(R) { const tot = GIFT_KEYS.reduce((a, k) => a + GIFTS[k].w, 0); let x = R() * tot; for (const k of GIFT_KEYS) { x -= GIFTS[k].w; if (x <= 0) return k; } return 'x3'; }
+const BS = 2;   // gift brick size in cells
+function drawBlock(b) {
+  const s = scale * dpr, px = b.c * CELL * s, py = b.r * CELL * s, sz = BS * CELL * s, g = GIFTS[b.type], cx = px + sz / 2, cy = py + sz / 2, rr = sz * 0.46;
+  gctx.fillStyle = C.gap; gctx.fillRect(px, py, sz, sz);
+  gctx.fillStyle = '#7a3412'; gctx.fillRect(px + s * 0.8, py + s * 0.8, sz - s * 1.6, sz - s * 1.6);
+  if (g.star) { gctx.fillStyle = g.col; gctx.beginPath(); for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 ? rr * 0.45 : rr; gctx.lineTo(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad); } gctx.closePath(); gctx.fill(); return; }
+  gctx.fillStyle = g.col; gctx.beginPath(); gctx.arc(cx, cy, rr, 0, 7); gctx.fill();
+  gctx.strokeStyle = 'rgba(255,255,255,.85)'; gctx.lineWidth = s * 0.9; gctx.stroke();
+  gctx.fillStyle = 'rgba(255,255,255,.95)'; gctx.font = `900 ${Math.round(rr * (g.label.length > 2 ? 0.8 : 1.1))}px system-ui,Roboto,sans-serif`; gctx.textAlign = 'center'; gctx.textBaseline = 'middle';
+  gctx.fillText(g.label, cx, cy + s * 0.4);
+}
+
+// ---------- unlimited level generator (same level number = same design every time) ----------
+function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const SHAPE_NAMES = ['box', 'round', 'circle', 'diamond', 'heart', 'arch', 'hexagon', 'cross', 'capsule', 'octagon', 'wave', 'triangle'];   // solid single-body shapes only
+function shapeFn(kind, R) {
+  const a = 0.75 + R() * 0.25, b = 0.7 + R() * 0.3;            // random size factors
+  switch (kind) {
+    case 'box': return (u, v) => Math.abs(u) <= 1 && Math.abs(v) <= 1;
+    case 'round': return (u, v) => { const k = 0.35; const dx = Math.max(Math.abs(u) - (a - k), 0), dy = Math.max(Math.abs(v) - (b - k), 0); return dx * dx + dy * dy < k * k; };
+    case 'circle': return (u, v) => u * u / (a * a) + v * v / (b * b) < 1;
+    case 'diamond': return (u, v) => Math.abs(u) / a + Math.abs(v) / b < 1.05;
+    case 'heart': return (u, v) => { const x = u * 1.25, y = -v * 1.25 + 0.25; const q = x * x + y * y - 1; return q * q * q - x * x * y * y * y < 0; };
+    case 'arch': return (u, v) => (v < 0 ? u * u + v * v < 0.95 : Math.abs(u) < 0.97 && v < 0.85) && !(Math.abs(u) < 0.32 && v > 0.35);
+    case 'twin': return (u, v) => Math.hypot(u + 0.45, v + 0.15) < 0.5 || Math.hypot(u - 0.45, v - 0.1) < 0.5 || (Math.abs(v) < 0.18 && Math.abs(u) < 0.6);
+    case 'hexagon': return (u, v) => Math.abs(v) < 0.95 && Math.abs(u) < 0.98 - Math.abs(v) * 0.45;
+    case 'capsule': return (u, v) => { const k = 0.6; const dy = Math.max(Math.abs(v) - (1 - k), 0); return (u * u) / 0.95 + (dy * dy) / (k * k) < 1; };
+    case 'octagon': return (u, v) => Math.abs(u) < 0.97 && Math.abs(v) < 0.97 && Math.abs(u) + Math.abs(v) < 1.45;
+    case 'triangle': return (u, v) => v > -0.95 && v < 0.9 && Math.abs(u) < (v + 0.95) * 0.55;
+    case 'cross': return (u, v) => (Math.abs(u) < 0.36 && Math.abs(v) < 0.95) || (Math.abs(v) < 0.33 && Math.abs(u) < 0.95);
+    case 'wave': return (u, v) => Math.abs(u) < 0.95 && v > -0.9 + 0.18 * Math.sin(u * 7) && v < 0.75 + 0.15 * Math.sin(u * 5 + 1);
+    default: { const p = Array.from({ length: 5 }, () => [R() * 1.2 - 0.6, R() * 1.0 - 0.5, 0.35 + R() * 0.25]);
+      return (u, v) => p.some(([x, y, r]) => Math.hypot(u - x, v - y) < r); }
+  }
+}
+function buildLevel(n) {
+  const R = rng(9001 + n * 7919);
+  const kind = n < SHAPE_NAMES.length ? SHAPE_NAMES[n] : SHAPE_NAMES[Math.floor(R() * SHAPE_NAMES.length)];
+  const shape = shapeFn(kind, R);
+  const SHELL = 1, TW = 2;                   // shell thickness, tunnel width (cells) — same as levels 1-6
+  const LINE = 1;                                                      // grey lining either side of the tunnel
+  cells = new Uint8Array(COLS * ROWS);
+  const inMask = new Uint8Array(COLS * ROWS);
+  const mTop = 0, mBot = 3, mSide = 0;                                 // margins in cells
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    const u = (c - (COLS - 1) / 2) / ((COLS - 1) / 2 - mSide), v = (r - mTop - (ROWS - mTop - mBot) / 2) / ((ROWS - mTop - mBot) / 2);
+    if (Math.abs(u) <= 1 && Math.abs(v) <= 1 && shape(u, v)) inMask[idx(c, r)] = 1;
+  }
+  const inside = (c, r) => c >= 0 && r >= 0 && c < COLS && r < ROWS && inMask[idx(c, r)];
+  // distance (in cells) to the outside of the shape, approximated with a square window
+  const depth = (c, r, d) => { for (let dr = -d; dr <= d; dr++) for (let dc = -d; dc <= d; dc++) if (!inside(c + dc, r + dr)) return false; return true; };
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    if (!inMask[idx(c, r)]) continue;
+    let v = depth(c, r, SHELL) ? 2 : 9;
+    cells[idx(c, r)] = v;
+  }
+  // ---- tunnels ----
+  const nTunnels = n < 2 ? 2 : 1;
+  tunnelInfo = ''; tunnelXs = [];
+  for (let t = 0; t < nTunnels; t++) {
+    let path = null;
+    for (let tries = 0; tries < 80 && !path; tries++) {
+      const c0 = Math.floor(COLS * (0.2 + R() * 0.6));
+      let rb = -1; for (let r = ROWS - 1; r >= 0; r--) if (inside(c0, r)) { rb = r; break; } if (rb < 0) continue;
+      const pts = []; let c = c0, r = rb + 3;
+      const push = () => pts.push([c, r]);
+      const turns = n < 2 ? 0 : Math.min(3, 1 + Math.floor(R() * (1 + n / 6)));
+      let rt = rb; while (rt > 0 && inside(c0, rt - 1)) rt--;           // top of the shape in this column
+      const hgt = rb - rt;
+      const segs = []; segs.push(['up', Math.floor(hgt * (turns ? 0.3 + R() * 0.25 : 0.45 + R() * 0.25)) + 3]);
+      let dirPrev = R() < 0.5 ? 'left' : 'right';
+      for (let k = 0; k < turns; k++) { segs.push([dirPrev, Math.floor(7 + R() * 12)]); segs.push(['up', Math.floor(4 + R() * hgt * 0.15)]); dirPrev = R() < 0.6 ? (dirPrev === 'left' ? 'right' : 'left') : dirPrev; }
+      for (const [dir, len] of segs) for (let i = 0; i < len; i++) { if (dir === 'up') r--; else c += dir === 'left' ? -1 : 1; push(); }
+      // every point after the entrance must sit deep enough inside the shape to keep its lining
+      const need = Math.floor(TW / 2) + LINE + 1;
+      const ok = pts.every(([pc, pr]) => (pr > rb - need - 1 && pc === c0) || depth(pc, pr, need));
+      const endDeep = depth(...pts[pts.length - 1], Math.floor(TW / 2) + LINE + 3);
+      if (ok && endDeep && pts.length > 14) path = pts;
+    }
+    if (!path) {   // pointed shapes: straight tunnel up the middle, long enough to reach deep inside
+      const need = Math.floor(TW / 2) + LINE + 1; let best = Math.floor(COLS / 2), bestLen = -1;
+      for (let cc = 5; cc < COLS - 5; cc++) { let rb = -1; for (let r = ROWS - 1; r >= 0; r--) if (inside(cc, r)) { rb = r; break; } if (rb < 0) continue;
+        let len = 0; for (let r = rb; r > 0 && inside(cc, r); r--) if (depth(cc, r, need)) len++; if (len > bestLen) { bestLen = len; best = cc; } }
+      const c0 = best + (t ? 8 : 0); path = []; let r = ROWS - 1, deep = 0;
+      let rb = -1; for (let rr = ROWS - 1; rr >= 0; rr--) if (inside(c0, rr)) { rb = rr; break; }
+      let rt = rb; while (rt > 0 && inside(c0, rt - 1)) rt--;
+      const target = Math.floor((rb - rt) * (0.4 + R() * 0.2));
+      while (r > 2) { path.push([c0, r]); if (inside(c0, r) && depth(c0, r, need)) { if (++deep > target) break; } else if (deep > 0) break; r--; }
+    }
+    tunnelXs.push(GX + path[0][0] * CELL + CELL / 2);
+    const half = Math.floor(TW / 2), lineR = half + LINE, tail = TW + 1;
+    // grey lining along the tunnel (not at the very end, so the tunnel opens into the bricks)
+    path.forEach(([pc, pr], i) => { if (i > path.length - tail) return;
+      for (let dr = -lineR; dr <= lineR; dr++) for (let dc = -lineR; dc <= lineR; dc++) { const cc = pc + dc, rr = pr + dr; if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const k = idx(cc, rr); if (cells[k] && cells[k] !== 9) cells[k] = 9; } });
+    // carve the tunnel itself
+    path.forEach(([pc, pr]) => { for (let dr = -half; dr <= TW - 1 - half; dr++) for (let dc = -half; dc <= TW - 1 - half; dc++) { const cc = pc + dc, rr = pr + dr;
+      if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; cells[idx(cc, rr)] = 0; } });
+    // a small open room at the end of the tunnel, so the ball rattles around inside before it can find the way out
+    { const [ec, er] = path[path.length - 1], rw = 3 + Math.floor(R() * 2), rh = 2 + Math.floor(R() * 2);
+      for (let dr = -rh * 2; dr <= 0; dr++) for (let dc = -rw; dc <= rw; dc++) { if ((dc * dc) / (rw * rw) + ((dr + rh) * (dr + rh)) / (rh * rh) > 1) continue;
+        const cc = ec + dc, rr = er + dr; if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const k = idx(cc, rr); if (cells[k] && cells[k] !== 9) cells[k] = 0; } }
+  }
+  ensurePractical(TW, LINE);
+  // gift blocks: 3x3 bricks with a clear icon, placed only where all 9 cells are yellow
+  blocks = []; blockOf = new Int16Array(COLS * ROWS).fill(-1);
+  let yellow = 0; for (let i = 0; i < cells.length; i++) if (cells[i] === 2) yellow++;
+  const want = Math.max(9, Math.min(16, Math.floor(yellow / 140)));   // a few gift bricks you can see and aim at
+  const spots = [];
+  for (let r = 1; r < ROWS - BS - 1; r++) for (let c = 1; c < COLS - BS - 1; c++) { let ok = true;
+    for (let dr = -1; dr <= BS && ok; dr++) for (let dc = -1; dc <= BS && ok; dc++) if (cells[idx(c + dc, r + dr)] !== 2) ok = false;
+    if (ok) spots.push([c, r]); }
+  for (let i = spots.length - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [spots[i], spots[j]] = [spots[j], spots[i]]; }
+  for (const [c, r] of spots) { if (blocks.length >= want) break;
+    let ok = true; for (let dr = -1; dr <= BS && ok; dr++) for (let dc = -1; dc <= BS && ok; dc++) if (cells[idx(c + dc, r + dr)] !== 2) ok = false;
+    if (!ok) continue;
+    const id = blocks.length; blocks.push({ c, r, type: pickGift(R), alive: true });
+    for (let dr = 0; dr < BS; dr++) for (let dc = 0; dc < BS; dc++) { cells[idx(c + dc, r + dr)] = 30; blockOf[idx(c + dc, r + dr)] = id; } }
+  ensureReachable();
+  total = 0; for (let i = 0; i < cells.length; i++) if (cells[i] && cells[i] !== 9) total++;
+  broken = 0; redrawGrid();
+}
+
+// ---- practical levels: no brick may be buried too deep away from open space ----
+// "Open space" = empty cells the ball can fly through without breaking anything.
+// If some bricks are more than MAX_DEPTH bricks away from open space, a wide straight tunnel with a room
+// is carved up from the bottom into the middle of that area.
+const MAX_DEPTH = 11;
+function depthMap() {
+  const O = new Uint8Array(COLS * ROWS), q = [];
+  const open = (c, r) => { const k = idx(c, r); if (cells[k] === 0 && !O[k]) { O[k] = 1; q.push(k); } };
+  for (let c = 0; c < COLS; c++) open(c, ROWS - 1);
+  for (let r = 0; r < ROWS; r++) { open(0, r); open(COLS - 1, r); }
+  for (let h = 0; h < q.length; h++) { const k = q[h], c = k % COLS, r = (k / COLS) | 0;
+    if (c > 0) open(c - 1, r); if (c < COLS - 1) open(c + 1, r); if (r > 0) open(c, r - 1); if (r < ROWS - 1) open(c, r + 1); }
+  const D = new Int16Array(COLS * ROWS).fill(9999), dq = [];
+  for (let k = 0; k < cells.length; k++) if (O[k]) { D[k] = 0; dq.push(k); }
+  for (let h = 0; h < dq.length; h++) { const k = dq[h], c = k % COLS, r = (k / COLS) | 0;
+    for (const [cc, rr] of [[c - 1, r], [c + 1, r], [c, r - 1], [c, r + 1]]) { if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const j = idx(cc, rr);
+      if (cells[j] === 9 || D[j] <= D[k] + 1) continue; D[j] = D[k] + 1; dq.push(j); } }
+  return D;
+}
+function carveStraight(c, rEnd, TW, LINE) {
+  const half = Math.floor(TW / 2), lineR = half + LINE;
+  c = Math.max(half + LINE + 1, Math.min(COLS - TW + half - LINE - 1, c));
+  for (let r = ROWS - 1; r >= rEnd; r--) {            // grey lining (only turns bricks grey, never blocks other tunnels)
+    if (r <= rEnd + TW) break;
+    for (let dc = -lineR; dc <= TW - 1 - half + LINE; dc++) { const cc = c + dc; if (cc < 0 || cc >= COLS) continue; const k = idx(cc, r); if (cells[k] && cells[k] !== 9) cells[k] = 9; } }
+  for (let r = ROWS - 1; r >= rEnd; r--) for (let dc = -half; dc <= TW - 1 - half; dc++) { const cc = c + dc; if (cc >= 0 && cc < COLS) cells[idx(cc, r)] = 0; }
+  const rw = 3, rh = 2;                                  // small room at the end
+  for (let dr = -rh * 2; dr <= 0; dr++) for (let dc = -rw; dc <= rw; dc++) { if ((dc * dc) / (rw * rw) + ((dr + rh) * (dr + rh)) / (rh * rh) > 1) continue;
+    const cc = c + dc, rr = rEnd + dr; if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const k = idx(cc, rr); if (cells[k] && cells[k] !== 9) cells[k] = 0; }
+}
+// A "lobe" = a wide part of the shape (cells with no grey within 2 cells). Every lobe must have its own way in:
+// open space must reach right up to it, not only through a long or narrow path of bricks.
+function buriedLobes() {
+  const D = depthMap(), E = new Uint8Array(COLS * ROWS), out = [];
+  for (let r = 2; r < ROWS - 2; r++) for (let c = 2; c < COLS - 2; c++) { let ok = true;
+    for (let dr = -2; dr <= 2 && ok; dr++) for (let dc = -2; dc <= 2 && ok; dc++) if (cells[idx(c + dc, r + dr)] === 9) ok = false;
+    if (ok && cells[idx(c, r)] !== 0) E[idx(c, r)] = 1; }
+  const seen = new Uint8Array(COLS * ROWS);
+  for (let k0 = 0; k0 < cells.length; k0++) { if (!E[k0] || seen[k0]) continue;
+    const st = [k0]; seen[k0] = 1; let n = 0, sc = 0, sr = 0, minD = 9999;
+    while (st.length) { const k = st.pop(), c = k % COLS, r = (k / COLS) | 0; n++; sc += c; sr += r; minD = Math.min(minD, D[k]);
+      for (const [cc, rr] of [[c - 1, r], [c + 1, r], [c, r - 1], [c, r + 1]]) { const j = idx(cc, rr); if (cc >= 0 && rr >= 0 && cc < COLS && rr < ROWS && E[j] && !seen[j]) { seen[j] = 1; st.push(j); } } }
+    if (n >= 25 && minD > 3) out.push({ c: Math.round(sc / n), r: Math.round(sr / n), n, minD });
+  }
+  return out;
+}
+function ensurePractical(TW, LINE) {
+  for (let pass = 0; pass < 8; pass++) {
+    const lobes = buriedLobes(); if (!lobes.length) return;
+    lobes.sort((a, b) => b.n - a.n);
+    carveStraight(lobes[0].c, lobes[0].r, TW, LINE);     // biggest buried lobe first, then re-check
+  }
+}
+
+// ---- make sure every brick can be reached by the ball ----
+// The ball reaches a brick if there is a path of non-grey cells from the open area to it (bricks can be broken on the way).
+// Any pocket of bricks sealed off by grey gets a 2-cell-wide opening cut through the grey towards the open area.
+function reachMap() {
+  const R = new Uint8Array(COLS * ROWS), q = [];
+  const seed = (c, r) => { const k = idx(c, r); if (cells[k] !== 9 && !R[k]) { R[k] = 1; q.push(k); } };
+  for (let c = 0; c < COLS; c++) if (cells[idx(c, ROWS - 1)] === 0) seed(c, ROWS - 1);
+  for (let r = 0; r < ROWS; r++) { if (cells[idx(0, r)] === 0) seed(0, r); if (cells[idx(COLS - 1, r)] === 0) seed(COLS - 1, r); }
+  while (q.length) { const k = q.pop(), c = k % COLS, r = (k / COLS) | 0;
+    if (c > 0) seed(c - 1, r); if (c < COLS - 1) seed(c + 1, r); if (r > 0) seed(c, r - 1); if (r < ROWS - 1) seed(c, r + 1); }
+  return R;
+}
+function ensureReachable() {
+  for (let pass = 0; pass < 30; pass++) {
+    const R = reachMap(); let start = -1;
+    for (let k = 0; k < cells.length; k++) if (cells[k] && cells[k] !== 9 && !R[k]) { start = k; break; }
+    if (start < 0) return;                                        // everything reachable
+    // the sealed pocket (all non-grey cells connected to start)
+    const comp = new Uint8Array(COLS * ROWS), stack = [start]; comp[start] = 1;
+    while (stack.length) { const k = stack.pop(), c = k % COLS, r = (k / COLS) | 0;
+      [[c - 1, r], [c + 1, r], [c, r - 1], [c, r + 1]].forEach(([cc, rr]) => { if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) return; const j = idx(cc, rr);
+        if (!comp[j] && cells[j] !== 9) { comp[j] = 1; stack.push(j); } }); }
+    // 1) best: a straight tunnel, 3 cells wide, from the bottom of the pocket down to the open area
+    let best = null;
+    for (let c = 1; c < COLS - 1; c++) {
+      let low = -1; for (let r = ROWS - 1; r >= 0; r--) if (comp[idx(c, r)] && comp[idx(c - 1, r)] && comp[idx(c + 1, r)]) { low = r; break; }
+      if (low < 0) continue;
+      let len = 0, ok = false;
+      for (let r = low + 1; r < ROWS; r++) {
+        let open = true, blockedByOther = false;
+        for (let cc = c - 1; cc <= c + 1; cc++) { const j = idx(cc, r); if (!R[j]) open = false; if (cells[j] !== 9 && cells[j] !== 0 && !R[j] && !comp[j]) blockedByOther = true; }
+        if (blockedByOther) break;
+        if (open) { ok = true; break; }
+        len++;
+        if (r === ROWS - 1) ok = true;
+      }
+      if (ok) { const score = len + Math.abs(c - COLS / 2) * 0.05; if (!best || score < best.score) best = { c, low, score }; }
+    }
+    if (best) {
+      for (let r = best.low + 1; r < ROWS; r++) { let reached = true;
+        for (let cc = best.c - 1; cc <= best.c + 1; cc++) { const j = idx(cc, r); if (!R[j]) reached = false; if (cells[j] === 9) cells[j] = 0; }
+        if (reached) break; }
+      continue;
+    }
+    // 2) fallback: shortest path through grey to any reachable cell, carved 3 cells wide
+    const prev = new Int32Array(COLS * ROWS).fill(-2), q = []; let head = 0, hit = -1;
+    for (let k = 0; k < cells.length; k++) if (comp[k]) { prev[k] = -1; q.push(k); }
+    while (head < q.length && hit < 0) { const k = q[head++], c = k % COLS, r = (k / COLS) | 0;
+      for (const [cc, rr] of [[c, r + 1], [c - 1, r], [c + 1, r], [c, r - 1]]) { if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const j = idx(cc, rr);
+        if (prev[j] !== -2) continue; prev[j] = k;
+        if (R[j]) { hit = j; break; } if (cells[j] === 9) q.push(j); } }
+    if (hit < 0) { for (let k = 0; k < cells.length; k++) if (comp[k] && cells[k] !== 0) cells[k] = 9; continue; }
+    for (let k = prev[hit]; k >= 0 && !comp[k]; k = prev[k]) { const c = k % COLS, r = (k / COLS) | 0;
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) { const cc = c + dc, rr = r + dr; if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const j = idx(cc, rr); if (cells[j] === 9) cells[j] = 0; } }
+  }
+}
+
+function hitCell(c, r, ball) {          // returns 0 nothing, 1 solid (bounce), 2 broke a brick
+  if (c < 0 || r < 0 || c >= COLS || r >= ROWS) return 0;
+  const i = idx(c, r), v = cells[i]; if (!v) return 0;
+  if (v === 9) { click(260); return 1; }
+  if (v === 30) { breakBlock(blocks[blockOf[i]], ball); return 2; }
+  cells[i] = 0; broken++; ball.run++; score += 2 * Math.min(10, 1 + Math.floor(ball.run / 25));
+  drawCell(c, r); click(700 + Math.min(ball.run, 60) * 12);
+  return 2;
+}
+function breakBlock(b, ball) {
+  if (!b.alive) return; b.alive = false;
+  for (let dr = 0; dr < BS; dr++) for (let dc = 0; dc < BS; dc++) { const k = idx(b.c + dc, b.r + dr); if (cells[k] === 30) { cells[k] = 0; broken++; drawCell(b.c + dc, b.r + dr); } }
+  const x = GX + (b.c + BS / 2) * CELL, y = GY + (b.r + BS / 2) * CELL; score += 20; ball.run += 9;
+  sparks(x, y, 14, GIFTS[b.type].col); tone(880, 0.06, 'triangle', 0.06);
+  if (b.type === 'bomb') explode(b.c + 1, b.r + 1);
+  else drops.push({ x, y, type: b.type, t: 0 });
+}
+function explode(c, r) {
+  flash('BOOM!', C.red); tone(90, 0.3, 'sawtooth', 0.1); buzz(40); shake = 8;
+  for (let dr = -6; dr <= 6; dr++) for (let dc = -6; dc <= 6; dc++) { if (dc * dc + dr * dr > 36) continue; const cc = c + dc, rr = r + dr;
+    if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const i = idx(cc, rr), v = cells[i]; if (!v || v === 9) continue;   // bombs never break the grey shell
+    if (v === 30) { const bl = blocks[blockOf[i]]; if (bl.alive) { bl.alive = false; for (let a = 0; a < BS; a++) for (let d = 0; d < BS; d++) { const k = idx(bl.c + d, bl.r + a); if (cells[k] === 30) { cells[k] = 0; broken++; drawCell(bl.c + d, bl.r + a); } }
+      if (bl.type !== 'bomb') drops.push({ x: GX + (bl.c + BS / 2) * CELL, y: GY + (bl.r + BS / 2) * CELL, type: bl.type, t: 0 }); } continue; }
+    cells[i] = 0; broken++; score += 2; drawCell(cc, rr); sparks(GX + cc * CELL + 2.5, GY + rr * CELL + 2.5, 1, C.yellow); }
+}
+let shieldT = 0, fireT = 0, slowT = 0, wideT = 0, bigT = 0;
+// the ball that is furthest inside the brick wall (inside the tunnel / room), if any
+function mainBall() { const fieldBottom = GY + ROWS * CELL; let best = null; for (const b of balls) if (!b.stuck && b.y < fieldBottom && (!best || b.y < best.y)) best = b; return best; }
+function applyGift(type) {
+  const g = GIFTS[type]; buzz(25);
+  if (type === 'x3') { const add = []; balls.forEach(b => { if (b.stuck) return; const s = Math.hypot(b.vx, b.vy), a = Math.atan2(b.vy, b.vx);
+      [-0.4, 0.4].forEach(o => { if (balls.length + add.length < 45) add.push(mkBall(b.x, b.y, Math.cos(a + o) * s, Math.sin(a + o) * s, b.r)); }); });
+    balls.push(...add); bigFlash('x3', g.col); tone(660, 0.1, 'triangle', 0.08); setTimeout(() => tone(990, 0.12, 'triangle', 0.08), 90); return; }
+  if (type === 'shield') { shieldT = 12; bigFlash('SHIELD', g.col); }
+  if (type === 'wide') { wideT = 12; paddle.w = paddleW() * 1.6; bigFlash('WIDE', '#4ade80'); }
+  if (type === 'shrink') { wideT = 8; paddle.w = Math.max(30, paddleW() * 0.6); bigFlash('SHRINK!', '#f87171'); tone(140, 0.25, 'sawtooth', 0.08); return; }
+  if (type === 'big') { bigT = 10; balls.forEach(b => b.r = 5.5); bigFlash('BIG BALL', g.col); }
+  if (type === 'star') { fireT = 7; bigFlash('FIRE BALL', g.col); }
+  if (type === 'plus3') { const src = mainBall();
+    for (let k = 0; k < 3; k++) { if (balls.length >= 45) break;
+      if (src) { const sp = Math.hypot(src.vx, src.vy) || speed(), a = Math.atan2(src.vy, src.vx) + (k - 1) * 0.5 + 0.25; balls.push(mkBall(src.x, src.y, Math.cos(a) * sp, Math.sin(a) * sp, src.r)); }
+      else { const a = -Math.PI / 2 + (k - 1) * 0.35; balls.push(mkBall(paddle.x, PADDLE_Y - 5, Math.cos(a) * speed(), Math.sin(a) * speed())); } }
+    bigFlash('+3', g.col); }
+  if (type === 'slow') { slowT = 8; bigFlash('SLOW', g.col); }
+  if (type === 'life') { lives = Math.min(lives + 1, 6); bigFlash('+1 LIFE', g.col); }
+  tone(780, 0.12, 'triangle', 0.08);
+}
+
+// ---------- game state ----------
+let state = 'menu', level = 0, score = 0, lives = 3, best = load('bbt_best', 0), timer = 0, shake = 0;
+let balls = [], parts = [];
+const paddle = { x: W / 2, w: 74, target: W / 2 };
+function mkBall(x, y, vx, vy, r = 3.4) { return { x, y, vx, vy, r, stuck: false, bigT: 0, run: 0 }; }
+function speed() { return Math.min(400, 340 + level * 3); }                 // px per second: calm, rises only slightly with level
+function paddleW() { return Math.max(44, 70 - level * 1.5); }
+let continued = false;
+const BTN_CONTINUE = { x: 75, y: 0, w: 250, h: 52 };     // y set when drawn
+function watchToContinue() {
+  state = 'adwait';
+  cg.ad('rewarded', () => { continued = true; lives = 1; resetBall(); state = 'ready'; flash('+1 LIFE', '#4ade80'); },
+                    () => { state = 'over'; timer = 1; flash('Ad not available right now', '#fff'); });
+}
+function newGame() { continued = false; level = load('bbt_lvl', 0); score = 0; lives = 3; startLevel(); }
+function clearFx() { shieldT = fireT = slowT = wideT = bigT = 0; drops = []; paddle.w = paddleW(); }
+function startLevel() { buildLevel(level); clearFx(); resetBall(); state = 'ready'; flash('LEVEL ' + (level + 1), '#fff'); }
+function resetBall() { const b = mkBall(paddle.x, PADDLE_Y - 4, 0, 0); b.stuck = true; balls = [b]; }
+let aimDir = 0.25;
+function launch() { cg.start(); balls.forEach(b => { if (!b.stuck) return; const a = -Math.PI / 2 + aimDir, s = speed(); b.vx = Math.cos(a) * s; b.vy = Math.sin(a) * s; b.stuck = false; });
+  state = 'play'; tone(520, 0.06, 'triangle'); }
+
+// ---------- input ----------
+function toGame(e) { const r = cv.getBoundingClientRect(), t = e.touches ? (e.touches[0] || e.changedTouches[0]) : e;
+  return { x: (t.clientX - r.left) / r.width * W, y: (t.clientY - r.top) / r.height * H }; }
+const inBox = (p, b) => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h;
+const BTN_PAUSE = { x: W - 40, y: 6, w: 32, h: 32 }, BTN_SOUND = { x: W - 78, y: 6, w: 32, h: 32 };
+let dragging = false, dragStartX = 0, paddleStartX = 0;
+// ---------- main menu ----------
+function menuButtons() {
+  const bw = 250, bh = 54, x = (W - bw) / 2, y0 = H * 0.46, gap = 70;
+  return [
+    { id: 'start',  label: 'START GAME', sub: 'Level ' + (load('bbt_lvl', 0) + 1), x, y: y0, w: bw, h: bh, col: C.paddle, text: '#fff' },
+    { id: 'sound',  label: 'SOUND: ' + (soundOn ? 'ON' : 'OFF'), x, y: y0 + gap, w: bw, h: bh, col: '#2f2f2f', text: soundOn ? '#4ade80' : '#f87171' },
+    { id: 'scores', label: 'HIGHEST SCORE', x, y: y0 + gap * 2, w: bw, h: bh, col: '#2f2f2f', text: '#fde68a' },
+    { id: 'exit',   label: 'EXIT', x, y: y0 + gap * 3, w: bw, h: bh, col: '#5a1d1d', text: '#fff' },
+  ].filter(b => !(CG && b.id === 'exit'));
+}
+function exitGame() {
+  try { if (window.Android && window.Android.exitGame) { window.Android.exitGame(); return; } } catch (e) {}
+  flash('Close this tab to exit', '#fff');   // in a web browser a page can't close itself
+}
+function menuTap(p) {
+  const b = menuButtons().find(b => inBox(p, b)); if (!b) return;
+  tone(600, 0.05, 'triangle', 0.06);
+  if (b.id === 'start') newGame();
+  if (b.id === 'sound') { soundOn = !soundOn; save('bbt_sound', soundOn); if (soundOn) tone(700, 0.08, 'triangle', 0.07); }
+  if (b.id === 'scores') state = 'scores';
+  if (b.id === 'exit') exitGame();
+}
+function onDown(e) {
+  if (e.cancelable) e.preventDefault(); au(); const p = toGame(e);
+  if (state === 'adwait') return;
+  if (state === 'menu') { menuTap(p); return; }
+  if (state === 'scores') { state = 'menu'; return; }
+  if (state === 'over') { if (timer > 0.8) {
+      if (CG && sdk && !continued && inBox(p, BTN_CONTINUE)) { watchToContinue(); return; }
+      if (CG) cg.ad('midgame', () => newGame()); else state = 'menu'; }
+    return; }
+  if (state === 'levelup') { if (timer > 0.8) { level++; save('bbt_lvl', level); save('bbt_maxlvl', Math.max(load('bbt_maxlvl', 0), level)); state = 'adwait'; cg.ad('midgame', () => startLevel()); } return; }
+  if (inBox(p, BTN_SOUND)) { soundOn = !soundOn; save('bbt_sound', soundOn); return; }
+  if (inBox(p, BTN_PAUSE)) { if (state === 'pause') { state = 'play'; cg.start(); } else if (state === 'play') { state = 'pause'; cg.stop(); } return; }
+  if (state === 'pause') { state = 'play'; cg.start(); return; }
+  // relative drag: finger can be anywhere, paddle moves with it (finger never hides the ball)
+  dragging = true; dragStartX = p.x; paddleStartX = paddle.target;
+}
+function onMove(e) { if (!dragging) return; if (e.cancelable) e.preventDefault(); const p = toGame(e); const nt = paddleStartX + (p.x - dragStartX) * 1.15;
+  if (state === 'ready' && Math.abs(nt - paddle.target) > 0.5) aimDir = nt > paddle.target ? 0.3 : -0.3; paddle.target = nt; }
+function onUp() { if (dragging && state === 'ready') launch(); dragging = false; }
+cv.addEventListener('touchstart', onDown, { passive: false }); cv.addEventListener('touchmove', onMove, { passive: false });
+cv.addEventListener('touchend', onUp); cv.addEventListener('mousedown', onDown); window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
+window.addEventListener('keydown', e => { if (e.key === 'ArrowLeft') paddle.target -= 30; if (e.key === 'ArrowRight') paddle.target += 30;
+  if (e.key === ' ') { if (state === 'ready') launch(); else if (state === 'menu') newGame(); } if (e.key === 'p' || e.key === 'Escape') { if (state === 'play') state = 'pause'; else if (state === 'pause') state = 'play'; } });
+document.addEventListener('visibilitychange', () => { if (document.hidden && state === 'play') { state = 'pause'; cg.stop(); } });
+window.onAndroidBack = function () { if (state === 'scores') { state = 'menu'; return true; } if (state === 'play' || state === 'ready') { state = 'pause'; return true; } if (state !== 'menu') { state = 'menu'; return true; } return false; };
+
+// ---------- effects ----------
+let flashText = '', flashCol = '#fff', flashT = 0;
+function flash(t, col) { flashText = t; flashCol = col; flashT = 1.2; }
+let bigText = '', bigCol = '#fff', bigTT = 0;
+function bigFlash(t, col) { bigText = t; bigCol = col; bigTT = 1.1; }
+function sparks(x, y, n, col) { for (let i = 0; i < n; i++) { const a = Math.random() * 6.28, s = 40 + Math.random() * 120; parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.4 + Math.random() * 0.3, col }); } if (parts.length > 400) parts.splice(0, parts.length - 400); }
+
+// ---------- physics ----------
+// Move one axis at a time against the brick grid; on contact damage the touched bricks and reflect that axis.
+function cellsTouched(x, y, r) {
+  const c0 = Math.floor((x - r - GX) / CELL), c1 = Math.floor((x + r - GX) / CELL), r0 = Math.floor((y - r - GY) / CELL), r1 = Math.floor((y + r - GY) / CELL);
+  return [c0, c1, r0, r1];
+}
+function stepBall(b, dt) {
+  // X axis
+  const nx = b.x + b.vx * dt;
+  let [c0, c1, r0, r1] = cellsTouched(nx, b.y, b.r), hit = false;
+  const cx = b.vx > 0 ? c1 : c0;
+  let solid = false;
+  for (let r = r0; r <= r1; r++) { const h = hitCell(cx, r, b); if (h) hit = true; if (h === 1) solid = true; }
+  if (hit && (solid || fireT <= 0)) b.vx = -b.vx; else b.x = nx;
+  // Y axis
+  const ny = b.y + b.vy * dt;
+  [c0, c1, r0, r1] = cellsTouched(b.x, ny, b.r); hit = false;
+  const cy = b.vy > 0 ? r1 : r0;
+  solid = false;
+  for (let c = c0; c <= c1; c++) { const h = hitCell(c, cy, b); if (h) hit = true; if (h === 1) solid = true; }
+  if (hit && (solid || fireT <= 0)) b.vy = -b.vy; else b.y = ny;
+  // walls & top line
+  if (b.x < FRAME + b.r) { b.x = FRAME + b.r; b.vx = Math.abs(b.vx); }
+  if (b.x > W - FRAME - b.r) { b.x = W - FRAME - b.r; b.vx = -Math.abs(b.vx); }
+  if (b.y < GY + b.r - 2) { b.y = GY + b.r - 2; b.vy = Math.abs(b.vy); }
+  // paddle
+  const pl = paddle.x - paddle.w / 2;
+  if (b.vy > 0 && b.y + b.r >= PADDLE_Y && b.y + b.r <= PADDLE_Y + 10 && b.x >= pl - b.r && b.x <= pl + paddle.w + b.r) {
+    const rel = Math.max(-1, Math.min(1, (b.x - paddle.x) / (paddle.w / 2))), ang = -Math.PI / 2 + rel * 1.05;
+    const s = speed();                                                     // same speed after every paddle hit (no build-up)
+    b.vx = Math.cos(ang) * s; b.vy = Math.sin(ang) * s; b.y = PADDLE_Y - b.r; if (b.run >= 20) flash('+' + b.run + ' BRICKS!', C.yellow); b.run = 0; tone(330, 0.04, 'triangle', 0.06);
+  }
+  if (shieldT > 0 && b.vy > 0 && b.y + b.r >= SHIELD_Y) { b.y = SHIELD_Y - b.r; b.vy = -Math.abs(b.vy); tone(500, 0.04, 'triangle', 0.05); }
+}
+function update(dt) {
+  timer += dt; if (flashT > 0) flashT -= dt; if (bigTT > 0) bigTT -= dt; if (shake > 0) shake = Math.max(0, shake - dt * 30);
+  parts.forEach(p => { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 300 * dt; p.life -= dt; }); parts = parts.filter(p => p.life > 0);
+  if (state !== 'play' && state !== 'ready') return;
+  paddle.target = Math.max(paddle.w / 2 + FRAME, Math.min(W - paddle.w / 2 - FRAME, paddle.target));
+  paddle.x += (paddle.target - paddle.x) * Math.min(1, dt * 30);
+  if (state === 'ready') { balls[0].x = paddle.x; balls[0].y = PADDLE_Y - 4; return; }
+  if (shieldT > 0) shieldT -= dt; if (fireT > 0) fireT -= dt; if (slowT > 0) slowT -= dt;
+  if (wideT > 0 && (wideT -= dt) <= 0) paddle.w = paddleW();
+  if (bigT > 0 && (bigT -= dt) <= 0) balls.forEach(b => b.r = 3.4);
+  drops = drops.filter(d => { d.t += dt; d.y += (130 + d.t * 40) * dt;
+    if (d.y + 9 >= PADDLE_Y && d.y - 9 <= PADDLE_Y + 8 && Math.abs(d.x - paddle.x) <= paddle.w / 2 + 18) { applyGift(d.type); return false; }
+    return d.y < H + 20; });
+  for (const b of balls) {
+    const bdt = dt * (slowT > 0 ? 0.6 : 1), dist = Math.hypot(b.vx, b.vy) * bdt, steps = Math.max(1, Math.ceil(dist / 2));   // small steps so the ball never skips a brick
+    for (let s = 0; s < steps; s++) stepBall(b, bdt / steps);
+    if (Math.abs(b.vy) < 60) b.vy = b.vy < 0 ? -60 : 60;
+  }
+  const before = balls.length; balls = balls.filter(b => b.y < H + 10);
+  if (balls.length < before) tone(160, 0.08, 'sine', 0.05);
+  if (!balls.length) {
+    lives--; buzz(120); tone(110, 0.35, 'sawtooth', 0.08); shake = 10;
+    if (lives <= 0) { state = 'over'; timer = 0; cg.stop(); if (score > best) { if (best > 0) cg.happy(); best = score; save('bbt_best', best); } }
+    else { resetBall(); clearFx(); state = 'ready'; flash(lives + (lives === 1 ? ' LIFE LEFT' : ' LIVES LEFT'), C.red); }
+  }
+  if (broken >= total - Math.max(3, Math.floor(total * 0.005))) { const bonus = 500 + lives * 200; score += bonus; state = 'levelup'; timer = 0; cg.stop(); if (score > best) { best = score; save('bbt_best', best); }
+    tone(660, 0.1, 'triangle', 0.08); setTimeout(() => tone(990, 0.15, 'triangle', 0.08), 120); }
+}
+
+// ---------- drawing ----------
+function txt(s, x, y, size, col = '#fff', align = 'center', weight = 800) {
+  ctx.font = `${weight} ${size}px system-ui,-apple-system,Roboto,sans-serif`; ctx.fillStyle = col; ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.fillText(s, x, y);
+}
+function draw() {
+  ctx.save();
+  if (shake > 0) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+  ctx.fillStyle = C.frame; ctx.fillRect(-10, -10, W + 20, H + 20);
+  ctx.fillStyle = C.bg; ctx.fillRect(FRAME, TOPBAR, W - FRAME * 2, H - TOPBAR - FRAME);
+  ctx.drawImage(grid, GX, GY, COLS * CELL, ROWS * CELL);
+  // aim guide: where the ball will land and where it will go after the paddle
+  drawGuide();
+  // shield (backup bar)
+  if (shieldT > 0) { const blink = shieldT < 2.5 && Math.floor(shieldT * 6) % 2; if (!blink) { ctx.fillStyle = '#38bdf8'; ctx.fillRect(FRAME, SHIELD_Y, W - FRAME * 2, 4);
+    ctx.fillStyle = 'rgba(56,189,248,.25)'; ctx.fillRect(FRAME, SHIELD_Y - 4, W - FRAME * 2, 12); } }
+  // falling gifts
+  for (const d of drops) { const g = GIFTS[d.type], rr = 11;
+    if (g.star) { drawStar(d.x, d.y, 12, g.col); continue; }
+    ctx.fillStyle = g.col; ctx.beginPath(); ctx.arc(d.x, d.y, rr, 0, 7); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.22)'; ctx.beginPath(); ctx.arc(d.x, d.y - 3, rr * 0.75, Math.PI * 1.1, Math.PI * 1.9); ctx.fill();
+    txt(g.label, d.x, d.y + 1, g.label.length > 2 ? 9 : 12, 'rgba(255,255,255,.95)', 'center', 900); }
+  // paddle
+  ctx.fillStyle = C.paddle; ctx.fillRect(paddle.x - paddle.w / 2, PADDLE_Y, paddle.w, 8);
+  ctx.fillStyle = 'rgba(255,255,255,.25)'; ctx.fillRect(paddle.x - paddle.w / 2, PADDLE_Y, paddle.w, 2);
+  // balls
+  ctx.fillStyle = fireT > 0 ? '#fb923c' : slowT > 0 ? '#5eead4' : '#fff';
+  for (const b of balls) { ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill(); if (fireT > 0) { ctx.fillStyle = 'rgba(251,146,60,.35)'; ctx.beginPath(); ctx.arc(b.x, b.y, b.r * 2.2, 0, 7); ctx.fill(); ctx.fillStyle = '#fb923c'; } }
+  for (const p of parts) { ctx.globalAlpha = Math.max(0, p.life * 2); ctx.fillStyle = p.col; ctx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3); } ctx.globalAlpha = 1;
+  ctx.restore();
+  // HUD
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, TOPBAR);
+  txt(String(score), 12, 22, 20, '#fff', 'left');
+  txt('LV ' + (level + 1), 110, 22, 14, '#cbd5e1', 'left', 700);
+  txt('♥'.repeat(Math.max(0, lives)), 160, 22, 15, C.red, 'left');
+  const pct = total ? Math.min(100, Math.floor(broken / total * 100)) : 0;
+  ctx.fillStyle = '#333'; ctx.fillRect(218, 17, 90, 10); ctx.fillStyle = C.yellow; ctx.fillRect(218, 17, 0.9 * pct, 10);
+  txt(pct + '%', 263, 22, 9, '#000', 'center', 800);
+  ctx.fillStyle = '#222'; [BTN_SOUND, BTN_PAUSE].forEach(b => ctx.fillRect(b.x, b.y, b.w, b.h));
+  txt(soundOn ? '♪' : '×', BTN_SOUND.x + 16, BTN_SOUND.y + 17, 16, '#ddd');
+  if (state === 'pause') txt('▶', BTN_PAUSE.x + 16, BTN_PAUSE.y + 17, 14, '#ddd');
+  else { ctx.fillStyle = '#ddd'; ctx.fillRect(BTN_PAUSE.x + 10, BTN_PAUSE.y + 9, 4, 14); ctx.fillRect(BTN_PAUSE.x + 18, BTN_PAUSE.y + 9, 4, 14); }
+  // ball count + active power-up timers
+  if (balls.length > 1) txt('●×' + balls.length, W - 12, TOPBAR + 20, 16, '#fff', 'right');
+  let ty = TOPBAR + 40; [['SHIELD', shieldT, '#38bdf8'], ['FIRE', fireT, '#f97316'], ['SLOW', slowT, '#14b8a6'], ['WIDE', wideT, '#a855f7'], ['BIG', bigT, '#0ea5e9']].forEach(([n, t, col]) => {
+    if (t > 0) { txt(n + ' ' + Math.ceil(t), W - 12, ty, 11, col, 'right'); ty += 15; } });
+  if (bigTT > 0) { const k = Math.min(1, bigTT * 2), sc = 1 + (1.1 - bigTT) * 0.6; ctx.globalAlpha = k; ctx.save(); ctx.translate(W / 2, H * 0.5); ctx.scale(sc, sc);
+    txt(bigText, 0, 0, 54, bigCol); ctx.restore(); ctx.globalAlpha = 1; }
+  if (flashT > 0) { ctx.globalAlpha = Math.min(1, flashT * 2); txt(flashText, W / 2, PADDLE_Y - 70, 26, flashCol); ctx.globalAlpha = 1; }
+  ctx.fillStyle = 'rgba(255,255,255,.04)'; ctx.fillRect(FRAME, SHIELD_Y + 14, W - FRAME * 2, H - SHIELD_Y - 18);
+  txt(state === 'ready' ? 'Drag here to aim • release to launch' : 'drag here', W / 2, H - 50, 13, '#666', 'center', 600);
+  const blink = Math.floor(timer * 2) % 2 === 0;
+  const panel = (title, lines, sub) => { ctx.fillStyle = 'rgba(0,0,0,.78)'; ctx.fillRect(0, 0, W, H); txt(title, W / 2, H / 2 - 80, 36);
+    lines.forEach((l, i) => txt(l, W / 2, H / 2 - 24 + i * 30, 17, '#ccc', 'center', 600)); if (sub && blink) txt(sub, W / 2, H / 2 + 110, 18, C.yellow); };
+  if (state === 'menu') drawMenu();
+  if (state === 'scores') { drawMenuBg(); txt('HIGHEST SCORE', W / 2, H * 0.3, 30, '#fde68a');
+    ctx.fillStyle = '#262626'; roundRect(W / 2 - 130, H * 0.36, 260, 170, 16); ctx.fill();
+    txt(String(best), W / 2, H * 0.36 + 60, 54, '#fff'); txt('best score', W / 2, H * 0.36 + 100, 14, '#999', 'center', 600);
+    txt('Highest level reached: ' + (Math.max(load('bbt_maxlvl', 0), load('bbt_lvl', 0)) + 1), W / 2, H * 0.36 + 140, 15, '#cbd5e1', 'center', 700);
+    if (blink) txt('Tap to go back', W / 2, H * 0.72, 16, C.paddle); }
+  if (state === 'pause') panel('PAUSED', ['Score: ' + score], 'Tap to continue');
+  if (state === 'levelup') panel('LEVEL ' + (level + 1) + ' CLEAR!', ['Score: ' + score], 'Tap for next level');
+  if (state === 'over') { panel('GAME OVER', ['Score: ' + score, 'Level: ' + (level + 1), 'Best: ' + best], CG ? 'Tap to retry level ' + (level + 1) : 'Tap to continue');
+    if (CG && sdk && !continued) { BTN_CONTINUE.y = H / 2 + 140; ctx.fillStyle = '#16a34a'; roundRect(BTN_CONTINUE.x, BTN_CONTINUE.y, BTN_CONTINUE.w, BTN_CONTINUE.h, 12); ctx.fill();
+      txt('▶  Watch ad: +1 life', W / 2, BTN_CONTINUE.y + 27, 18, '#fff'); } }
+  if (state === 'adwait') { ctx.fillStyle = 'rgba(0,0,0,.85)'; ctx.fillRect(0, 0, W, H); txt('Loading…', W / 2, H / 2, 20, '#aaa', 'center', 600); }
+}
+
+function drawStar(x, y, r, col) { ctx.fillStyle = col; ctx.beginPath(); for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 ? r * 0.45 : r; ctx.lineTo(x + Math.cos(a) * rad, y + Math.sin(a) * rad); } ctx.closePath(); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,.35)'; ctx.beginPath(); ctx.arc(x - 2, y - 2, r * 0.3, 0, 7); ctx.fill(); }
+function drawMenuBg() {
+  ctx.fillStyle = '#141414'; ctx.fillRect(0, 0, W, H);
+  // decorative brick band behind the title
+  for (let r = 0; r < 9; r++) for (let c = 0; c < COLS; c++) { const x = GX + c * CELL, y = H * 0.1 + r * CELL, edge = r === 0 || r === 8 || c === 0 || c === COLS - 1;
+    if (!edge && c >= 22 && c <= 27 && r >= 5) continue;                        // a little tunnel
+    ctx.fillStyle = edge ? '#5a5a5a' : C.gap; ctx.fillRect(x, y, CELL, CELL); ctx.fillStyle = edge ? C.gray : C.yellow; ctx.fillRect(x + 0.8, y + 0.8, CELL - 1.6, CELL - 1.6); }
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(GX + 25 * CELL, H * 0.1 + 6 * CELL, 3.4, 0, 7); ctx.fill();
+}
+function drawMenu() {
+  drawMenuBg();
+  txt('BRICK BREAKER', W / 2, H * 0.27, 34, '#fff'); txt('TUNNEL RUSH', W / 2, H * 0.27 + 40, 30, C.paddle);
+  txt('Best: ' + best, W / 2, H * 0.27 + 78, 14, '#999', 'center', 600);
+  for (const b of menuButtons()) {
+    ctx.fillStyle = b.col; roundRect(b.x, b.y, b.w, b.h, 12); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.15)'; ctx.lineWidth = 1.5; ctx.stroke();
+    if (b.sub) { txt(b.label, W / 2, b.y + 22, 20, b.text); txt(b.sub, W / 2, b.y + 41, 12, 'rgba(255,255,255,.85)', 'center', 600); }
+    else txt(b.label, W / 2, b.y + b.h / 2 + 1, 18, b.text);
+  }
+  if (flashT > 0) { ctx.globalAlpha = Math.min(1, flashT * 2); txt(flashText, W / 2, H * 0.93, 14, '#ddd', 'center', 600); ctx.globalAlpha = 1; }
+}
+function roundRect(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+// Trace a straight line with wall bounces (bricks ignored) — used for the aim guide.
+function trace(x, y, vx, vy, maxLen, stopY) {
+  const pts = [[x, y]], L = FRAME + 3, Rr = W - FRAME - 3; let len = 0;
+  while (len < maxLen) { const step = 4; x += vx * step; y += vy * step; len += step;
+    if (x < L) { x = L; vx = Math.abs(vx); pts.push([x, y]); } if (x > Rr) { x = Rr; vx = -Math.abs(vx); pts.push([x, y]); }
+    if (stopY !== undefined && vy > 0 && y >= stopY) { pts.push([x, stopY]); return { pts, x }; }
+    if (y < GY) break; }
+  pts.push([x, y]); return { pts, x };
+}
+function dotted(pts, col) { ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.setLineDash([3, 6]); ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]); ctx.stroke(); ctx.setLineDash([]); }
+function outAngle(x) { const rel = Math.max(-1, Math.min(1, (x - paddle.x) / (paddle.w / 2))); return -Math.PI / 2 + rel * 1.05; }
+function drawGuide() {
+  if (state === 'ready') { const a = -Math.PI / 2 + aimDir; dotted(trace(paddle.x, PADDLE_Y - 4, Math.cos(a), Math.sin(a), 330).pts, 'rgba(255,255,255,.55)'); return; }
+  if (state !== 'play') return;
+  // the lowest ball that is coming down
+  let b = null; for (const q of balls) if (q.vy > 0 && q.y < PADDLE_Y && (!b || q.y > b.y)) b = q; if (!b) return;
+  const s = Math.hypot(b.vx, b.vy), land = trace(b.x, b.y, b.vx / s, b.vy / s, 2000, PADDLE_Y - b.r);
+  const onPaddle = Math.abs(land.x - paddle.x) <= paddle.w / 2 + b.r;
+  ctx.fillStyle = onPaddle ? 'rgba(255,255,255,.7)' : 'rgba(239,68,68,.9)'; ctx.fillRect(land.x - 6, PADDLE_Y + 12, 12, 3);    // landing marker under the paddle
+  if (onPaddle) { const a = outAngle(land.x); dotted(trace(land.x, PADDLE_Y - b.r, Math.cos(a), Math.sin(a), 300).pts, 'rgba(255,255,255,.45)'); }
+}
+
+// ---------- loop ----------
+resize(); buildLevel(0); resetBall();
+async function bootSdk() {
+  if (!CG || !window.CrazyGames || !window.CrazyGames.SDK) return;
+  try {
+    await window.CrazyGames.SDK.init();
+    if (window.CrazyGames.SDK.environment === 'disabled') return;
+    sdk = window.CrazyGames.SDK;
+    sdk.game.loadingStart();
+    const applySettings = st => { sdkMuted = !!(st && st.muteAudio); };
+    applySettings(sdk.game.settings); sdk.game.addSettingsChangeListener(applySettings);
+    best = load('bbt_best', 0); soundOn = load('bbt_sound', true);     // saved progress from the player's account
+    sdk.game.loadingStop();
+  } catch (e) { sdk = null; }
+}
+if (CG) { state = 'adwait'; bootSdk().then(() => newGame()); }
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.033, (now - last) / 1000); last = now;
+  if (state === 'menu' || state === 'scores' || state === 'over' || state === 'levelup' || state === 'pause') timer += dt;
+  if (state !== 'pause') update(dt);
+  draw(); requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+window.__bb = { get state() { return state; }, get score() { return score; }, get broken() { return broken; }, get total() { return total; }, get balls() { return balls; }, get tunnelXs() { return tunnelXs; }, check(n) { buildLevel(n); const R = reachMap(); let bad = 0; for (let k = 0; k < cells.length; k++) if (cells[k] && cells[k] !== 9 && !R[k]) bad++; return [total, bad, buriedLobes().length, blocks.length]; }, gift(t) { applyGift(t); }, testDrops() { ['x3','plus3','star','wide','shield','life'].forEach((t,i)=>drops.push({x:60+i*55,y:PADDLE_Y-120-i*25,type:t,t:0})); }, newGame, launch, paddle };
+})();
+</script>
+</body>
+</html>
