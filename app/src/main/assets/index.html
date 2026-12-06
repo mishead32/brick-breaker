@@ -75,7 +75,7 @@ const C = { bg: '#1c1c1c', frame: '#1c1c1c', gap: '#5e2a10', yellow: '#b4511c', 
 
 // ---------- bricks ----------
 // cell values: 0 empty, 2 yellow (breakable), 9 grey shell (unbreakable), 21 green (multi-ball), 22 red (bomb), 23 blue (big ball)
-let cells = new Uint8Array(0), total = 0, broken = 0, tunnelInfo = '', tunnelXs = [];
+let cells = new Uint8Array(0), total = 0, broken = 0, tunnelInfo = '', tunnelXs = [], tunnelStarts = [];
 const idx = (c, r) => r * COLS + c;
 function drawCell(c, r) {
   const v = cells[idx(c, r)], s = CELL * scale * dpr, px = c * CELL * scale * dpr, py = r * CELL * scale * dpr;
@@ -167,12 +167,18 @@ function buildLevel(n) {
   }
   // ---- tunnels ----
   const nTunnels = n < 2 ? 2 : 1;
-  tunnelInfo = ''; tunnelXs = [];
+  tunnelInfo = ''; tunnelXs = []; tunnelStarts = [];
   for (let t = 0; t < nTunnels; t++) {
     let path = null;
     for (let tries = 0; tries < 80 && !path; tries++) {
       const c0 = Math.floor(COLS * (0.2 + R() * 0.6));
       let rb = -1; for (let r = ROWS - 1; r >= 0; r--) if (inside(c0, r)) { rb = r; break; } if (rb < 0) continue;
+      // level 7 onward: the entrance must be on the lowest part of the shape, with open space below it and to both sides,
+      // so it can be aimed at straight from the paddle (never tucked under an overhang or beside a wall)
+      if (n >= 6) { let lowest = -1; for (let cc = 0; cc < COLS; cc++) for (let r = ROWS - 1; r > lowest; r--) if (inside(cc, r)) { lowest = r; break; }
+        if (rb < lowest - 2) continue;
+        let clear = true; for (let cc = c0 - 4; cc <= c0 + 5 && clear; cc++) for (let r = rb + 1; r < ROWS; r++) if (inside(cc, r)) { clear = false; break; }
+        if (!clear) continue; }
       const pts = []; let c = c0, r = rb + 3;
       const push = () => pts.push([c, r]);
       const turns = n < 2 ? 0 : Math.min(3, 1 + Math.floor(R() * (1 + n / 6)));
@@ -199,6 +205,7 @@ function buildLevel(n) {
       while (r > 2) { path.push([c0, r]); if (inside(c0, r) && depth(c0, r, need)) { if (++deep > target) break; } else if (deep > 0) break; r--; }
     }
     tunnelXs.push(GX + path[0][0] * CELL + CELL / 2);
+    tunnelStarts.push([path[0][0], path[0][1]]);
     const half = Math.floor(TW / 2), lineR = half + LINE, tail = TW + 1;
     // grey lining along the tunnel (not at the very end, so the tunnel opens into the bricks)
     path.forEach(([pc, pr], i) => { if (i > path.length - tail) return;
@@ -672,7 +679,9 @@ function loop(now) {
   draw(); requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-window.__bb = { get state() { return state; }, get score() { return score; }, get broken() { return broken; }, get total() { return total; }, get balls() { return balls; }, get tunnelXs() { return tunnelXs; }, check(n) { buildLevel(n); const R = reachMap(); let bad = 0; for (let k = 0; k < cells.length; k++) if (cells[k] && cells[k] !== 9 && !R[k]) bad++; return [total, bad, buriedLobes().length, blocks.length]; }, gift(t) { applyGift(t); }, testDrops() { ['x3','plus3','star','wide','shield','life'].forEach((t,i)=>drops.push({x:60+i*55,y:PADDLE_Y-120-i*25,type:t,t:0})); }, newGame, launch, paddle };
+window.__bb = { get state() { return state; }, get score() { return score; }, get broken() { return broken; }, get total() { return total; }, get balls() { return balls; }, get tunnelXs() { return tunnelXs; }, check(n) { buildLevel(n); const R = reachMap(); let bad = 0; for (let k = 0; k < cells.length; k++) if (cells[k] && cells[k] !== 9 && !R[k]) bad++; let hidden = 0; for (const [c0, r0] of tunnelStarts) {      // nothing may sit below or right beside the tunnel mouth
+      for (let cc = c0 - 3; cc <= c0 + 4; cc++) for (let r = r0 + 1; r < ROWS; r++) if (cc >= 0 && cc < COLS && cells[idx(cc, r)] !== 0) { hidden++; break; } }
+    return [total, bad, buriedLobes().length, blocks.length, hidden, tunnelStarts.length]; }, gift(t) { applyGift(t); }, testDrops() { ['x3','plus3','star','wide','shield','life'].forEach((t,i)=>drops.push({x:60+i*55,y:PADDLE_Y-120-i*25,type:t,t:0})); }, newGame, launch, paddle };
 })();
 </script>
 </body>
