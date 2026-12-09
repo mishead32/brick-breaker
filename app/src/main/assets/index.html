@@ -128,6 +128,7 @@ function shapeFn(kind, R) {
   const a = 0.75 + R() * 0.25, b = 0.7 + R() * 0.3;            // random size factors
   switch (kind) {
     case 'box': return (u, v) => Math.abs(u) <= 1 && Math.abs(v) <= 1;
+    case 'square': { const k = 0.8 + R() * 0.2, ar = Math.min(1, (COLS - 1) / (ROWS - 3)); return (u, v) => Math.abs(u) <= k && Math.abs(v) <= k * ar; }   // level 7 onward
     case 'round': return (u, v) => { const k = 0.35; const dx = Math.max(Math.abs(u) - (a - k), 0), dy = Math.max(Math.abs(v) - (b - k), 0); return dx * dx + dy * dy < k * k; };
     case 'circle': return (u, v) => u * u / (a * a) + v * v / (b * b) < 1;
     case 'diamond': return (u, v) => Math.abs(u) / a + Math.abs(v) / b < 1.05;
@@ -146,7 +147,7 @@ function shapeFn(kind, R) {
 }
 function buildLevel(n) {
   const R = rng(9001 + n * 7919);
-  const kind = n < SHAPE_NAMES.length ? SHAPE_NAMES[n] : SHAPE_NAMES[Math.floor(R() * SHAPE_NAMES.length)];
+  const kind = n >= 6 ? 'square' : SHAPE_NAMES[n];          // levels 1-6 keep their shapes; level 7 onward is always a square
   const shape = shapeFn(kind, R);
   const SHELL = 1, TW = 2;                   // shell thickness, tunnel width (cells) — same as levels 1-6
   const LINE = 1;                                                      // grey lining either side of the tunnel
@@ -166,13 +167,14 @@ function buildLevel(n) {
     cells[idx(c, r)] = v;
   }
   // ---- tunnels ----
-  const nTunnels = n < 2 ? 2 : 1;
+  const nTunnels = n < 2 ? 2 : n >= 6 ? 1 + (n % 2) : 1;
   tunnelInfo = ''; tunnelXs = []; tunnelStarts = [];
   for (let t = 0; t < nTunnels; t++) {
     let path = null;
     for (let tries = 0; tries < 80 && !path; tries++) {
       const c0 = Math.floor(COLS * (0.2 + R() * 0.6));
       let rb = -1; for (let r = ROWS - 1; r >= 0; r--) if (inside(c0, r)) { rb = r; break; } if (rb < 0) continue;
+      if (n >= 6 && tunnelStarts.some(([sc]) => Math.abs(sc - c0) < 10)) continue;   // two tunnels never share an entrance
       // level 7 onward: the entrance must be on the lowest part of the shape, with open space below it and to both sides,
       // so it can be aimed at straight from the paddle (never tucked under an overhang or beside a wall)
       if (n >= 6) { let lowest = -1; for (let cc = 0; cc < COLS; cc++) for (let r = ROWS - 1; r > lowest; r--) if (inside(cc, r)) { lowest = r; break; }
