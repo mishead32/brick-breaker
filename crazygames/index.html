@@ -72,7 +72,7 @@ function click(f) { const n = performance.now(); if (n - lastClick < 28) return;
 function buzz(ms) { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} }
 
 // ---------- colours ----------
-const C = { bg: '#1c1c1c', frame: '#1c1c1c', gap: '#5e2a10', yellow: '#b4511c', yellowHi: '#c2602a', gray: '#9a9a9a', grayHi: '#b4b4b4', grayGap: '#5a5a5a',
+const C = { bg: '#1c1c1c', frame: '#1c1c1c', gap: '#7d6a0c', yellow: '#d9bd1c', yellowHi: '#e8cf3a', gray: '#9a9a9a', grayHi: '#b4b4b4', grayGap: '#5a5a5a',
   steel: '#55606e', green: '#22c55e', red: '#ef4444', blue: '#38bdf8', paddle: '#f77a52', line: '#c0503a' };
 
 // ---------- bricks ----------
@@ -115,7 +115,7 @@ const BS = 2;   // gift brick size in cells
 function drawBlock(b) {
   const s = scale * dpr, px = b.c * CELL * s, py = b.r * CELL * s, sz = BS * CELL * s, g = GIFTS[b.type], cx = px + sz / 2, cy = py + sz / 2, rr = sz * 0.46;
   gctx.fillStyle = C.gap; gctx.fillRect(px, py, sz, sz);
-  gctx.fillStyle = '#7a3412'; gctx.fillRect(px + s * 0.8, py + s * 0.8, sz - s * 1.6, sz - s * 1.6);
+  gctx.fillStyle = '#8a7410'; gctx.fillRect(px + s * 0.8, py + s * 0.8, sz - s * 1.6, sz - s * 1.6);
   if (g.star) { gctx.fillStyle = g.col; gctx.beginPath(); for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 ? rr * 0.45 : rr; gctx.lineTo(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad); } gctx.closePath(); gctx.fill(); return; }
   gctx.fillStyle = g.col; gctx.beginPath(); gctx.arc(cx, cy, rr, 0, 7); gctx.fill();
   gctx.strokeStyle = 'rgba(255,255,255,.85)'; gctx.lineWidth = s * 0.9; gctx.stroke();
@@ -130,6 +130,7 @@ function shapeFn(kind, R) {
   const a = 0.75 + R() * 0.25, b = 0.7 + R() * 0.3;            // random size factors
   switch (kind) {
     case 'box': return (u, v) => Math.abs(u) <= 1 && Math.abs(v) <= 1;
+    case 'full': return () => true;                                   // level 7 onward: bricks fill the whole width, grey line only along the bottom
     case 'square': { const k = 0.8 + R() * 0.2, ar = Math.min(1, (COLS - 1) / (ROWS - 3)); return (u, v) => Math.abs(u) <= k && Math.abs(v) <= k * ar; }   // level 7 onward
     case 'round': return (u, v) => { const k = 0.35; const dx = Math.max(Math.abs(u) - (a - k), 0), dy = Math.max(Math.abs(v) - (b - k), 0); return dx * dx + dy * dy < k * k; };
     case 'circle': return (u, v) => u * u / (a * a) + v * v / (b * b) < 1;
@@ -149,7 +150,8 @@ function shapeFn(kind, R) {
 }
 function buildLevel(n) {
   const R = rng(9001 + n * 7919);
-  const kind = n >= 6 ? 'square' : SHAPE_NAMES[n];          // levels 1-6 keep their shapes; level 7 onward is always a square
+  const full = n >= 6;
+  const kind = full ? 'full' : SHAPE_NAMES[n];          // levels 1-6 keep their shapes; level 7 onward fills the screen edge to edge
   const shape = shapeFn(kind, R);
   const SHELL = 1, TW = 2;                   // shell thickness, tunnel width (cells) — same as levels 1-6
   const LINE = 1;                                                      // grey lining either side of the tunnel
@@ -162,7 +164,9 @@ function buildLevel(n) {
   }
   const inside = (c, r) => c >= 0 && r >= 0 && c < COLS && r < ROWS && inMask[idx(c, r)];
   // distance (in cells) to the outside of the shape, approximated with a square window
-  const depth = (c, r, d) => { for (let dr = -d; dr <= d; dr++) for (let dc = -d; dc <= d; dc++) if (!inside(c + dc, r + dr)) return false; return true; };
+  // full levels: the screen walls and the top line count as solid, so the grey line is only along the bottom (no gaps at the corners)
+  const insideD = (c, r) => (full && (c < 0 || c >= COLS || r < 0)) ? true : inside(c, r);
+  const depth = (c, r, d) => { for (let dr = -d; dr <= d; dr++) for (let dc = -d; dc <= d; dc++) if (!insideD(c + dc, r + dr)) return false; return true; };
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
     if (!inMask[idx(c, r)]) continue;
     let v = depth(c, r, SHELL) ? 2 : 9;
@@ -194,7 +198,7 @@ function buildLevel(n) {
       for (const [dir, len] of segs) for (let i = 0; i < len; i++) { if (dir === 'up') r--; else c += dir === 'left' ? -1 : 1; push(); }
       // every point after the entrance must sit deep enough inside the shape to keep its lining
       const need = Math.floor(TW / 2) + LINE + 1;
-      const ok = pts.every(([pc, pr]) => (pr > rb - need - 1 && pc === c0) || depth(pc, pr, need));
+      const ok = pts.every(([pc, pr]) => pc >= need + 1 && pc < COLS - need - 1 && pr >= need + 2 && ((pr > rb - need - 1 && pc === c0) || depth(pc, pr, need)));
       const endDeep = depth(...pts[pts.length - 1], Math.floor(TW / 2) + LINE + 3);
       if (ok && endDeep && pts.length > 14) path = pts;
     }
@@ -406,8 +410,8 @@ let state = 'menu', level = 0, score = 0, lives = 3, best = load('bbt_best', 0),
 let balls = [], parts = [];
 const paddle = { x: W / 2, w: 74, target: W / 2 };
 function mkBall(x, y, vx, vy, r = 3.4) { return { x, y, vx, vy, r, stuck: false, bigT: 0, run: 0 }; }
-function speed() { return Math.min(400, 340 + level * 3); }                 // px per second: calm, rises only slightly with level
-function paddleW() { return Math.max(44, 70 - level * 1.5); }
+function speed() { return Math.min(330, 300 + level); }                 // px per second: calm, rises only slightly with level
+function paddleW() { return 80; }                                           // wide paddle (about 1/5 of the screen), same on every level
 let continued = false;
 const BTN_CONTINUE = { x: 75, y: 0, w: 250, h: 52 };     // y set when drawn
 function watchToContinue() {
