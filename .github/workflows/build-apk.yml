@@ -25,17 +25,17 @@ jobs:
 
       - name: Rename files
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk TunnelRush-v2.6-build-${{ github.run_number }}.apk
-          cp app/build/outputs/bundle/release/app-release.aab TunnelRush-v2.6-build-${{ github.run_number }}-unsigned.aab
+          cp app/build/outputs/apk/debug/app-debug.apk TunnelRush-v2.7-build-${{ github.run_number }}.apk
+          cp app/build/outputs/bundle/release/app-release.aab TunnelRush-v2.7-build-${{ github.run_number }}-unsigned.aab
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: Brick Breaker Tunnel Rush v2.6 (build ${{ github.run_number }})
+          name: Brick Breaker Tunnel Rush v2.7 (build ${{ github.run_number }})
           files: |
-            TunnelRush-v2.6-build-${{ github.run_number }}.apk
-            TunnelRush-v2.6-build-${{ github.run_number }}-unsigned.aab
+            TunnelRush-v2.7-build-${{ github.run_number }}.apk
+            TunnelRush-v2.7-build-${{ github.run_number }}-unsigned.aab
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

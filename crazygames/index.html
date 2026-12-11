@@ -23,9 +23,9 @@ const W = 400; let H = 760;
 // Levels are designed on a coarse grid (8px cells, 50 columns) and then every cell is split into 2x2 small bricks (4px),
 // so the bricks look small and fine like the reference game while the tunnels keep the same width.
 const LCELL = 8, LCOLS = 50, FRAME = 0, TOPBAR = 44;
-let CELL = 8, COLS = 100, LROWS = 60;                // CELL = coarse design cell; COLS switches to the coarse 50 only while a level is designed
-const CW = 4, CH = 8;                               // one brick on screen: half an old brick wide, same height (old brick cut in 2 side by side)
-const BSW = 4, BSH = 2;                             // gift brick: 4 bricks wide x 2 bricks tall = a 16x16 square
+const FCOLS = 64, CW = 400 / FCOLS, CH = CW;        // square bricks, 64 across the screen
+let CELL = 8, COLS = FCOLS, LROWS = 60;                // CELL = coarse design cell; COLS switches to the coarse 50 only while a level is designed
+const BSW = 3, BSH = 3;                             // gift brick: 3 x 3 bricks
 const GX = 0;                                       // grid left edge
 const GY = TOPBAR + 8;                              // grid top edge (just under the red line)
 let ROWS = 100, ROWS_OLD = 100, PADDLE_Y = 560, SHIELD_Y = 640;
@@ -39,7 +39,7 @@ function resize() {
   PADDLE_Y = H - 205; SHIELD_Y = H - 120;
   ROWS_OLD = Math.floor((H * 0.55 - GY) / LCELL);                  // old field height: levels 1-6 keep their exact shape inside it
   LROWS = Math.max(ROWS_OLD, Math.floor((PADDLE_Y - 130 - GY) / LCELL)); // level 7 onward: the bottom grey line sits much nearer the paddle
-  ROWS = LROWS;
+  ROWS = Math.floor(LROWS * LCELL / CH);
   scale = Math.min(window.innerWidth / W, window.innerHeight / H);
   cv.style.width = Math.floor(W * scale) + 'px'; cv.style.height = Math.floor(H * scale) + 'px';
   cv.width = Math.floor(W * scale * dpr); cv.height = Math.floor(H * scale * dpr);
@@ -304,16 +304,27 @@ function buildLevel(n) {
   // design on the coarse grid
   setPalette(n);
   COLS = LCOLS; ROWS = LROWS; obstacles = [];
-  try { designLevel(n); } finally { COLS = LCOLS * 2; ROWS = LROWS; }
-  // cut every old brick into 2 bricks side by side
-  const L = cells, LC = LCOLS; cells = new Uint8Array(COLS * ROWS);
-  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) cells[idx(c, r)] = L[r * LC + (c >> 1)];
-  blocks.forEach(b => { b.c *= 2; });
+  try { designLevel(n); } finally { COLS = FCOLS; ROWS = Math.floor(LROWS * LCELL / CH); }
+  // redraw the design with square bricks: each small brick takes the value of the design cell under its centre
+  // (a small brick that is at least 30% open is open, so tunnels keep their width; one touching grey is grey, then thinned below)
+  const L = cells, LC = LCOLS, obsL = new Set(obstacles), keep = new Set(); cells = new Uint8Array(COLS * ROWS);
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { const lc = Math.min(LC - 1, Math.floor((c + 0.5) * CW / LCELL)), lr = Math.min(LROWS - 1, Math.floor((r + 0.5) * CH / LCELL));
+    let open = false, grey = false, ob = false;
+    const lc0 = Math.floor(c * CW / LCELL), lc1 = Math.min(LC - 1, Math.floor(((c + 1) * CW - 0.01) / LCELL)), lr0 = Math.floor(r * CH / LCELL), lr1 = Math.min(LROWS - 1, Math.floor(((r + 1) * CH - 0.01) / LCELL));
+    let openA = 0;
+    for (let y = lr0; y <= lr1; y++) for (let x = lc0; x <= lc1; x++) { const v = L[y * LC + x];
+      const ox = Math.min((c + 1) * CW, (x + 1) * LCELL) - Math.max(c * CW, x * LCELL), oy = Math.min((r + 1) * CH, (y + 1) * LCELL) - Math.max(r * CH, y * LCELL);
+      if (v === 0) openA += ox * oy; if (v === 9) grey = true; if (obsL.has(y * LC + x)) ob = true; }
+    open = openA >= 0.3 * CW * CH;
+    const v = L[lr * LC + lc], k = idx(c, r);
+    cells[k] = open && !ob ? 0 : grey ? 9 : v === 30 ? 2 : v; if (ob) { cells[k] = 9; keep.add(k); } }
+  blocks.forEach(b => { b.c = Math.round(b.c * LCELL / CW); b.r = Math.round(b.r * LCELL / CH);
+    for (let dr = 0; dr < BSH; dr++) for (let dc = 0; dc < BSW; dc++) cells[idx(b.c + dc, b.r + dr)] = 30; });
   blockOf = new Int16Array(COLS * ROWS).fill(-1);
   blocks.forEach((b, id) => { for (let dr = 0; dr < BSH; dr++) for (let dc = 0; dc < BSW; dc++) blockOf[idx(b.c + dc, b.r + dr)] = id; });
-  tunnelStarts = tunnelStarts.map(([c, r]) => [c * 2, r]);
+  tunnelStarts = tunnelStarts.map(([c, r]) => [Math.round((c + 0.5) * LCELL / CW - 0.5), Math.floor((r + 0.5) * LCELL / CH)]);
   // thin grey lines: keep only the grey bricks that touch open space (one brick thick, like the reference)
-  const keep = new Set(); obstacles.forEach(k => { const c = k % LC, r = (k / LC) | 0; keep.add(idx(c * 2, r)); keep.add(idx(c * 2 + 1, r)); });
+  
   const thinned = [];
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { const k = idx(c, r); if (cells[k] !== 9 || keep.has(k)) continue;
     let nearOpen = false;
@@ -323,6 +334,7 @@ function buildLevel(n) {
   thinned.forEach(k => cells[k] = 2);
   // safety: anything the thinning opened that the ball cannot reach goes back to grey
   const R = reachMap(); thinned.forEach(k => { if (!R[k]) cells[k] = 9; });
+  ensureReachable();                                   // and if the square bricks closed any opening, cut it open again
   total = 0; for (let i = 0; i < cells.length; i++) if (cells[i] && cells[i] !== 9) total++;
   broken = 0; redrawGrid();
 }
@@ -498,8 +510,8 @@ function reachMap() {
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { const k = idx(c, r); if (R[k] || !cells[k] || cells[k] === 9) continue;
     if ((c > 0 && R[k - 1] === 1) || (c < COLS - 1 && R[k + 1] === 1) || (r > 0 && R[k - COLS] === 1) || (r < ROWS - 1 && R[k + COLS] === 1)) R[k] = 2; }
   // a sideways hit breaks 2 bricks deep, so the brick right behind a hittable one also goes (on the small-brick grid)
-  if (COLS > LCOLS) for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { const k = idx(c, r); if (R[k] || !cells[k] || cells[k] === 9) continue;
-    if ((c > 0 && R[k - 1] === 2) || (c < COLS - 1 && R[k + 1] === 2)) R[k] = 3; }
+  if (COLS !== LCOLS) for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { const k = idx(c, r); if (R[k] || !cells[k] || cells[k] === 9) continue;
+    if ((c > 0 && R[k - 1] === 2) || (c < COLS - 1 && R[k + 1] === 2) || (r > 0 && R[k - COLS] === 2) || (r < ROWS - 1 && R[k + COLS] === 2)) R[k] = 3; }
   return R;
 }
 function unreachableCount() { const R = reachMap(); let bad = 0; for (let k = 0; k < cells.length; k++) if (cells[k] && cells[k] !== 9 && !R[k]) bad++; return bad; }
@@ -546,7 +558,7 @@ function breakBlock(b, ball) {
 }
 function explode(c, r) {
   flash('BOOM!', C.red); tone(90, 0.3, 'sawtooth', 0.1); buzz(40); shake = 8;
-  for (let dr = -6; dr <= 6; dr++) for (let dc = -12; dc <= 12; dc++) { if (dc * dc * 16 + dr * dr * 64 > 2304) continue; const cc = c + dc, rr = r + dr;
+  for (let dr = -8; dr <= 8; dr++) for (let dc = -8; dc <= 8; dc++) { if ((dc * dc + dr * dr) * CW * CW > 2304) continue; const cc = c + dc, rr = r + dr;
     if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const i = idx(cc, rr), v = cells[i]; if (!v || v === 9) continue;   // bombs never break the grey shell
     if (v === 30) { const bl = blocks[blockOf[i]]; if (bl.alive) { bl.alive = false; for (let a = 0; a < BSH; a++) for (let d = 0; d < BSW; d++) { const k = idx(bl.c + d, bl.r + a); if (cells[k] === 30) { cells[k] = 0; broken++; drawCell(bl.c + d, bl.r + a); } }
       if (bl.type !== 'bomb') drops.push({ x: GX + (bl.c + BSW / 2) * CW, y: GY + (bl.r + BSH / 2) * CH, type: bl.type, t: 0 }); } continue; }
@@ -678,7 +690,7 @@ function stepBall(b, dt) {
   [c0, c1, r0, r1] = cellsTouched(b.x, ny, b.r); hit = false;
   const cy = b.vy > 0 ? r1 : r0;
   solid = false;
-  for (let c = c0; c <= c1; c++) { const h = hitCell(c, cy, b); if (h) hit = true; if (h === 1) solid = true; }
+  for (let c = c0; c <= c1; c++) { const h = hitCell(c, cy, b); if (h) hit = true; if (h === 1) solid = true; if (h === 2) chip(c, cy + (b.vy > 0 ? 1 : -1), b); }
   if (hit && (solid || fireT <= 0)) b.vy = -b.vy; else b.y = ny;
   // walls & top line
   if (b.x < FRAME + b.r) { b.x = FRAME + b.r; b.vx = Math.abs(b.vx); }
@@ -794,10 +806,10 @@ function drawStar(x, y, r, col) { ctx.fillStyle = col; ctx.beginPath(); for (let
 function drawMenuBg() {
   ctx.fillStyle = '#141414'; ctx.fillRect(0, 0, W, H);
   // decorative brick band behind the title
-  for (let r = 0; r < 9; r++) for (let c = 0; c < COLS; c++) { const x = GX + c * CW, y = H * 0.1 + r * CH, edge = r === 0 || r === 8 || c === 0 || c === COLS - 1;
+  for (let r = 0; r < 11; r++) for (let c = 0; c < COLS; c++) { const x = GX + c * CW, y = H * 0.1 + r * CH, edge = r === 0 || r === 10 || c === 0 || c === COLS - 1;
     if (!edge && c >= 22 && c <= 27 && r >= 5) continue;                        // a little tunnel
     ctx.fillStyle = edge ? '#5a5a5a' : C.gap; ctx.fillRect(x, y, CW, CH); ctx.fillStyle = edge ? C.gray : C.yellow; ctx.fillRect(x + 0.5, y + 0.8, CW - 1, CH - 1.6); }
-  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(GX + 50 * CW, H * 0.1 + 6 * CH, 3.4, 0, 7); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(GX + 32 * CW, H * 0.1 + 7 * CH, 3.4, 0, 7); ctx.fill();
 }
 function drawMenu() {
   drawMenuBg();
