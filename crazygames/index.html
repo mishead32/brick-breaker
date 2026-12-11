@@ -23,7 +23,9 @@ const W = 400; let H = 760;
 // Levels are designed on a coarse grid (8px cells, 50 columns) and then every cell is split into 2x2 small bricks (4px),
 // so the bricks look small and fine like the reference game while the tunnels keep the same width.
 const LCELL = 8, LCOLS = 50, FRAME = 0, TOPBAR = 44;
-let CELL = 4, COLS = 100, LROWS = 60;                // play grid (small bricks); switched to the coarse grid only while a level is designed
+let CELL = 8, COLS = 100, LROWS = 60;                // CELL = coarse design cell; COLS switches to the coarse 50 only while a level is designed
+const CW = 4, CH = 8;                               // one brick on screen: half an old brick wide, same height (old brick cut in 2 side by side)
+const BSW = 4, BSH = 2;                             // gift brick: 4 bricks wide x 2 bricks tall = a 16x16 square
 const GX = 0;                                       // grid left edge
 const GY = TOPBAR + 8;                              // grid top edge (just under the red line)
 let ROWS = 100, ROWS_OLD = 100, PADDLE_Y = 560, SHIELD_Y = 640;
@@ -37,7 +39,7 @@ function resize() {
   PADDLE_Y = H - 205; SHIELD_Y = H - 120;
   ROWS_OLD = Math.floor((H * 0.55 - GY) / LCELL);                  // old field height: levels 1-6 keep their exact shape inside it
   LROWS = Math.max(ROWS_OLD, Math.floor((PADDLE_Y - 130 - GY) / LCELL)); // level 7 onward: the bottom grey line sits much nearer the paddle
-  ROWS = LROWS * 2;
+  ROWS = LROWS;
   scale = Math.min(window.innerWidth / W, window.innerHeight / H);
   cv.style.width = Math.floor(W * scale) + 'px'; cv.style.height = Math.floor(H * scale) + 'px';
   cv.width = Math.floor(W * scale * dpr); cv.height = Math.floor(H * scale * dpr);
@@ -81,8 +83,18 @@ function noise(dur, vol, f0, f1, q = 1, type = 'bandpass') {
     g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + Math.min(0.06, dur * 0.3)); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     src.connect(fl); fl.connect(g); g.connect(a.destination); src.start(t); src.stop(t + dur); } catch (e) {}
 }
-// paddle catches a gift: bright rising chime
-function catchSound() { [784, 988, 1319].forEach((f, i) => setTimeout(() => tone(f, 0.14, 'triangle', 0.08), i * 55)); }
+function sweep(f0, f1, dur, vol, type = 'sine') {
+  if (!soundOn || adPlaying || sdkMuted) return; const a = au(); if (!a) return;
+  try { const t = a.currentTime, o = a.createOscillator(), g = a.createGain(); o.type = type;
+    o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(a.destination); o.start(t); o.stop(t + dur + 0.02); } catch (e) {}
+}
+// a gift brick is hit: a short "pop"
+function popSound() { sweep(380, 1500, 0.09, 0.35); noise(0.05, 0.3, 2600, 1400, 1.2); }
+// paddle catches a gift: a loud "pop" and a bright rising "ting-ting-ting"
+function catchSound() { sweep(500, 1800, 0.12, 0.35); noise(0.05, 0.25, 3000, 1500, 1.2);
+  [988, 1319, 1760].forEach((f, i) => setTimeout(() => { tone(f, 0.16, 'square', 0.07); tone(f * 2, 0.12, 'sine', 0.06); }, 70 + i * 70)); }
 // fire ball: a whoosh that flares up, a low roar and crackling
 function fireSound() {
   noise(0.7, 0.35, 250, 3200, 0.8); noise(1.4, 0.18, 900, 150, 0.6, 'lowpass'); tone(110, 0.6, 'sawtooth', 0.05);
@@ -101,18 +113,27 @@ const C = { bg: '#1c1c1c', frame: '#1c1c1c', gap: '#7d6a0c', yellow: '#d9bd1c', 
 // cell values: 0 empty, 2 yellow (breakable), 9 grey shell (unbreakable), 21 green (multi-ball), 22 red (bomb), 23 blue (big ball)
 let cells = new Uint8Array(0), total = 0, broken = 0, tunnelInfo = '', tunnelXs = [], tunnelStarts = [];
 const idx = (c, r) => r * COLS + c;
+const PALETTES = [
+  { gap: '#5e2a10', yellow: '#b4511c', yellowHi: '#c2602a' },   // orange (levels 1, 3, 5 ...)
+  { gap: '#1c4a12', yellow: '#3f9a2a', yellowHi: '#52b33b' },   // green  (levels 2, 4, 6 ...)
+];
+function setPalette(n) { Object.assign(C, PALETTES[n % 2]); }
+function paintBrick(px, py, sx, sy, gap, col, hi) {
+  const g = Math.max(0.6, Math.min(sx, sy) * 0.12);
+  gctx.fillStyle = gap; gctx.fillRect(px, py, sx + 0.5, sy + 0.5);
+  gctx.fillStyle = col; gctx.fillRect(px + g, py + g, sx - 2 * g, sy - 2 * g);
+  gctx.fillStyle = hi; gctx.fillRect(px + g, py + g, sx - 2 * g, Math.max(0.6, sy * 0.1));
+}
 function drawCell(c, r) {
-  const v = cells[idx(c, r)], s = CELL * scale * dpr, px = c * CELL * scale * dpr, py = r * CELL * scale * dpr;
-  if (!v) { gctx.fillStyle = C.bg; gctx.fillRect(px, py, s + 0.5, s + 0.5); return; }
+  const v = cells[idx(c, r)], sx = CW * scale * dpr, sy = CH * scale * dpr, px = c * sx, py = r * sy;
+  if (!v) { gctx.fillStyle = C.bg; gctx.fillRect(px, py, sx + 0.5, sy + 0.5); return; }
   if (v === 30) { drawBlock(blocks[blockOf[idx(c, r)]]); return; }
-  gctx.fillStyle = v === 9 ? C.grayGap : C.gap; gctx.fillRect(px, py, s + 0.5, s + 0.5);
   const col = v === 2 ? C.yellow : v === 9 ? C.gray : v === 21 ? C.green : v === 22 ? C.red : C.blue;
   const hi = v === 2 ? C.yellowHi : v === 9 ? C.grayHi : col;
-  gctx.fillStyle = col; gctx.fillRect(px + s * 0.1, py + s * 0.1, s * 0.8, s * 0.8);
-  gctx.fillStyle = hi; gctx.fillRect(px + s * 0.1, py + s * 0.1, s * 0.8, s * 0.12);
+  paintBrick(px, py, sx, sy, v === 9 ? C.grayGap : C.gap, col, hi);
 }
 function redrawGrid() {
-  grid.width = Math.ceil(COLS * CELL * scale * dpr); grid.height = Math.ceil(ROWS * CELL * scale * dpr);
+  grid.width = Math.ceil(COLS * CW * scale * dpr); grid.height = Math.ceil(ROWS * CH * scale * dpr);
   gctx.fillStyle = C.bg; gctx.fillRect(0, 0, grid.width, grid.height);
   if (cells.length !== COLS * ROWS) return;
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (cells[idx(c, r)]) drawCell(c, r);
@@ -133,11 +154,10 @@ const GIFTS = {
 const GIFT_KEYS = Object.keys(GIFTS);
 let blocks = [], blockOf = new Int16Array(0), drops = [];
 function pickGift(R) { const tot = GIFT_KEYS.reduce((a, k) => a + GIFTS[k].w, 0); let x = R() * tot; for (const k of GIFT_KEYS) { x -= GIFTS[k].w; if (x <= 0) return k; } return 'x3'; }
-let BS = 4;   // gift brick size in cells (2 coarse cells = 4 small ones)
+const BS = 2;   // gift brick size in coarse design cells
 function drawBlock(b) {
-  const s = scale * dpr, px = b.c * CELL * s, py = b.r * CELL * s, sz = BS * CELL * s, g = GIFTS[b.type], cx = px + sz / 2, cy = py + sz / 2, rr = sz * 0.46;
-  gctx.fillStyle = C.gap; gctx.fillRect(px, py, sz, sz);
-  gctx.fillStyle = '#8a7410'; gctx.fillRect(px + s * 0.8, py + s * 0.8, sz - s * 1.6, sz - s * 1.6);
+  const s = scale * dpr, sx = CW * s, sy = CH * s, px = b.c * sx, py = b.r * sy, sz = BSW * sx, g = GIFTS[b.type], cx = px + sz / 2, cy = py + BSH * sy / 2, rr = sz * 0.5;
+  for (let dr = 0; dr < BSH; dr++) for (let dc = 0; dc < BSW; dc++) paintBrick(px + dc * sx, py + dr * sy, sx, sy, C.gap, C.yellow, C.yellowHi);   // ordinary bricks under the icon
   if (g.star) { gctx.fillStyle = g.col; gctx.beginPath(); for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 ? rr * 0.45 : rr; gctx.lineTo(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad); } gctx.closePath(); gctx.fill(); return; }
   gctx.fillStyle = g.col; gctx.beginPath(); gctx.arc(cx, cy, rr, 0, 7); gctx.fill();
   gctx.strokeStyle = 'rgba(255,255,255,.85)'; gctx.lineWidth = s * 0.9; gctx.stroke();
@@ -282,17 +302,18 @@ function finishLevel(R, redraw = true) {
 }
 function buildLevel(n) {
   // design on the coarse grid
-  CELL = LCELL; COLS = LCOLS; ROWS = LROWS; BS = 2; obstacles = [];
-  try { designLevel(n); } finally { CELL = 4; COLS = LCOLS * 2; ROWS = LROWS * 2; BS = 4; }
-  // split every coarse cell into 2x2 small bricks
+  setPalette(n);
+  COLS = LCOLS; ROWS = LROWS; obstacles = [];
+  try { designLevel(n); } finally { COLS = LCOLS * 2; ROWS = LROWS; }
+  // cut every old brick into 2 bricks side by side
   const L = cells, LC = LCOLS; cells = new Uint8Array(COLS * ROWS);
-  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) cells[idx(c, r)] = L[(r >> 1) * LC + (c >> 1)];
-  blocks.forEach(b => { b.c *= 2; b.r *= 2; });
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) cells[idx(c, r)] = L[r * LC + (c >> 1)];
+  blocks.forEach(b => { b.c *= 2; });
   blockOf = new Int16Array(COLS * ROWS).fill(-1);
-  blocks.forEach((b, id) => { for (let dr = 0; dr < BS; dr++) for (let dc = 0; dc < BS; dc++) blockOf[idx(b.c + dc, b.r + dr)] = id; });
-  tunnelStarts = tunnelStarts.map(([c, r]) => [c * 2, r * 2 + 1]);
-  // thin grey lines: keep only the grey bricks that touch open space (one small brick thick, like the reference)
-  const keep = new Set(); obstacles.forEach(k => { const c = k % LC, r = (k / LC) | 0; for (let d = 0; d < 4; d++) keep.add(idx(c * 2 + (d & 1), r * 2 + (d >> 1))); });
+  blocks.forEach((b, id) => { for (let dr = 0; dr < BSH; dr++) for (let dc = 0; dc < BSW; dc++) blockOf[idx(b.c + dc, b.r + dr)] = id; });
+  tunnelStarts = tunnelStarts.map(([c, r]) => [c * 2, r]);
+  // thin grey lines: keep only the grey bricks that touch open space (one brick thick, like the reference)
+  const keep = new Set(); obstacles.forEach(k => { const c = k % LC, r = (k / LC) | 0; keep.add(idx(c * 2, r)); keep.add(idx(c * 2 + 1, r)); });
   const thinned = [];
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { const k = idx(c, r); if (cells[k] !== 9 || keep.has(k)) continue;
     let nearOpen = false;
@@ -476,6 +497,9 @@ function reachMap() {
     for (let dr = 0; dr < 2; dr++) for (let dc = 0; dc < 2; dc++) if (r + dr < ROWS) R[idx(c + dc, r + dr)] = 1; }
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { const k = idx(c, r); if (R[k] || !cells[k] || cells[k] === 9) continue;
     if ((c > 0 && R[k - 1] === 1) || (c < COLS - 1 && R[k + 1] === 1) || (r > 0 && R[k - COLS] === 1) || (r < ROWS - 1 && R[k + COLS] === 1)) R[k] = 2; }
+  // a sideways hit breaks 2 bricks deep, so the brick right behind a hittable one also goes (on the small-brick grid)
+  if (COLS > LCOLS) for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { const k = idx(c, r); if (R[k] || !cells[k] || cells[k] === 9) continue;
+    if ((c > 0 && R[k - 1] === 2) || (c < COLS - 1 && R[k + 1] === 2)) R[k] = 3; }
   return R;
 }
 function unreachableCount() { const R = reachMap(); let bad = 0; for (let k = 0; k < cells.length; k++) if (cells[k] && cells[k] !== 9 && !R[k]) bad++; return bad; }
@@ -514,23 +538,23 @@ function hitCell(c, r, ball) {          // returns 0 nothing, 1 solid (bounce), 
 }
 function breakBlock(b, ball) {
   if (!b.alive) return; b.alive = false;
-  for (let dr = 0; dr < BS; dr++) for (let dc = 0; dc < BS; dc++) { const k = idx(b.c + dc, b.r + dr); if (cells[k] === 30) { cells[k] = 0; broken++; drawCell(b.c + dc, b.r + dr); } }
-  const x = GX + (b.c + BS / 2) * CELL, y = GY + (b.r + BS / 2) * CELL; score += 20; ball.run += 9;
-  sparks(x, y, 14, GIFTS[b.type].col); tone(880, 0.06, 'triangle', 0.06);
-  if (b.type === 'bomb') explode(b.c + BS / 2, b.r + BS / 2);
+  for (let dr = 0; dr < BSH; dr++) for (let dc = 0; dc < BSW; dc++) { const k = idx(b.c + dc, b.r + dr); if (cells[k] === 30) { cells[k] = 0; broken++; drawCell(b.c + dc, b.r + dr); } }
+  const x = GX + (b.c + BSW / 2) * CW, y = GY + (b.r + BSH / 2) * CH; score += 20; ball.run += 9;
+  sparks(x, y, 14, GIFTS[b.type].col); popSound();
+  if (b.type === 'bomb') explode(b.c + BSW / 2, b.r + BSH / 2);
   else drops.push({ x, y, type: b.type, t: 0 });
 }
 function explode(c, r) {
   flash('BOOM!', C.red); tone(90, 0.3, 'sawtooth', 0.1); buzz(40); shake = 8;
-  for (let dr = -12; dr <= 12; dr++) for (let dc = -12; dc <= 12; dc++) { if (dc * dc + dr * dr > 144) continue; const cc = c + dc, rr = r + dr;
+  for (let dr = -6; dr <= 6; dr++) for (let dc = -12; dc <= 12; dc++) { if (dc * dc * 16 + dr * dr * 64 > 2304) continue; const cc = c + dc, rr = r + dr;
     if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const i = idx(cc, rr), v = cells[i]; if (!v || v === 9) continue;   // bombs never break the grey shell
-    if (v === 30) { const bl = blocks[blockOf[i]]; if (bl.alive) { bl.alive = false; for (let a = 0; a < BS; a++) for (let d = 0; d < BS; d++) { const k = idx(bl.c + d, bl.r + a); if (cells[k] === 30) { cells[k] = 0; broken++; drawCell(bl.c + d, bl.r + a); } }
-      if (bl.type !== 'bomb') drops.push({ x: GX + (bl.c + BS / 2) * CELL, y: GY + (bl.r + BS / 2) * CELL, type: bl.type, t: 0 }); } continue; }
-    cells[i] = 0; broken++; score += 2; drawCell(cc, rr); sparks(GX + cc * CELL + 2.5, GY + rr * CELL + 2.5, 1, C.yellow); }
+    if (v === 30) { const bl = blocks[blockOf[i]]; if (bl.alive) { bl.alive = false; for (let a = 0; a < BSH; a++) for (let d = 0; d < BSW; d++) { const k = idx(bl.c + d, bl.r + a); if (cells[k] === 30) { cells[k] = 0; broken++; drawCell(bl.c + d, bl.r + a); } }
+      if (bl.type !== 'bomb') drops.push({ x: GX + (bl.c + BSW / 2) * CW, y: GY + (bl.r + BSH / 2) * CH, type: bl.type, t: 0 }); } continue; }
+    cells[i] = 0; broken++; score += 2; drawCell(cc, rr); sparks(GX + cc * CW + 2, GY + rr * CH + 4, 1, C.yellow); }
 }
 let shieldT = 0, fireT = 0, slowT = 0, wideT = 0, bigT = 0;
 // the ball that is furthest inside the brick wall (inside the tunnel / room), if any
-function mainBall() { const fieldBottom = GY + ROWS * CELL; let best = null; for (const b of balls) if (!b.stuck && b.y < fieldBottom && (!best || b.y < best.y)) best = b; return best; }
+function mainBall() { const fieldBottom = GY + ROWS * CH; let best = null; for (const b of balls) if (!b.stuck && b.y < fieldBottom && (!best || b.y < best.y)) best = b; return best; }
 function applyGift(type) {
   const g = GIFTS[type]; buzz(25); if (type !== 'shrink') catchSound();
   if (type === 'x3') { const add = []; balls.forEach(b => { if (b.stuck) return; const s = Math.hypot(b.vx, b.vy), a = Math.atan2(b.vy, b.vx);
@@ -636,7 +660,7 @@ function sparks(x, y, n, col) { for (let i = 0; i < n; i++) { const a = Math.ran
 // ---------- physics ----------
 // Move one axis at a time against the brick grid; on contact damage the touched bricks and reflect that axis.
 function cellsTouched(x, y, r) {
-  const c0 = Math.floor((x - r - GX) / CELL), c1 = Math.floor((x + r - GX) / CELL), r0 = Math.floor((y - r - GY) / CELL), r1 = Math.floor((y + r - GY) / CELL);
+  const c0 = Math.floor((x - r - GX) / CW), c1 = Math.floor((x + r - GX) / CW), r0 = Math.floor((y - r - GY) / CH), r1 = Math.floor((y + r - GY) / CH);
   return [c0, c1, r0, r1];
 }
 // the small brick right behind a broken one breaks too (bricks are small, so a hit takes out a 2-deep bite)
@@ -654,7 +678,7 @@ function stepBall(b, dt) {
   [c0, c1, r0, r1] = cellsTouched(b.x, ny, b.r); hit = false;
   const cy = b.vy > 0 ? r1 : r0;
   solid = false;
-  for (let c = c0; c <= c1; c++) { const h = hitCell(c, cy, b); if (h) hit = true; if (h === 1) solid = true; if (h === 2) chip(c, cy + (b.vy > 0 ? 1 : -1), b); }
+  for (let c = c0; c <= c1; c++) { const h = hitCell(c, cy, b); if (h) hit = true; if (h === 1) solid = true; }
   if (hit && (solid || fireT <= 0)) b.vy = -b.vy; else b.y = ny;
   // walls & top line
   if (b.x < FRAME + b.r) { b.x = FRAME + b.r; b.vx = Math.abs(b.vx); }
@@ -707,7 +731,7 @@ function draw() {
   if (shake > 0) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
   ctx.fillStyle = C.frame; ctx.fillRect(-10, -10, W + 20, H + 20);
   ctx.fillStyle = C.bg; ctx.fillRect(FRAME, TOPBAR, W - FRAME * 2, H - TOPBAR - FRAME);
-  ctx.drawImage(grid, GX, GY, COLS * CELL, ROWS * CELL);
+  ctx.drawImage(grid, GX, GY, COLS * CW, ROWS * CH);
   // aim guide: where the ball will land and where it will go after the paddle
   drawGuide();
   // shield (backup bar)
@@ -770,10 +794,10 @@ function drawStar(x, y, r, col) { ctx.fillStyle = col; ctx.beginPath(); for (let
 function drawMenuBg() {
   ctx.fillStyle = '#141414'; ctx.fillRect(0, 0, W, H);
   // decorative brick band behind the title
-  for (let r = 0; r < 18; r++) for (let c = 0; c < COLS; c++) { const x = GX + c * CELL, y = H * 0.1 + r * CELL, edge = r === 0 || r === 17 || c === 0 || c === COLS - 1;
+  for (let r = 0; r < 9; r++) for (let c = 0; c < COLS; c++) { const x = GX + c * CW, y = H * 0.1 + r * CH, edge = r === 0 || r === 8 || c === 0 || c === COLS - 1;
     if (!edge && c >= 22 && c <= 27 && r >= 5) continue;                        // a little tunnel
-    ctx.fillStyle = edge ? '#5a5a5a' : C.gap; ctx.fillRect(x, y, CELL, CELL); ctx.fillStyle = edge ? C.gray : C.yellow; ctx.fillRect(x + 0.8, y + 0.8, CELL - 1.6, CELL - 1.6); }
-  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(GX + 50 * CELL, H * 0.1 + 12 * CELL, 3.4, 0, 7); ctx.fill();
+    ctx.fillStyle = edge ? '#5a5a5a' : C.gap; ctx.fillRect(x, y, CW, CH); ctx.fillStyle = edge ? C.gray : C.yellow; ctx.fillRect(x + 0.5, y + 0.8, CW - 1, CH - 1.6); }
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(GX + 50 * CW, H * 0.1 + 6 * CH, 3.4, 0, 7); ctx.fill();
 }
 function drawMenu() {
   drawMenuBg();
@@ -837,12 +861,12 @@ requestAnimationFrame(loop);
 window.__bb = { get state() { return state; }, get score() { return score; }, get broken() { return broken; }, get total() { return total; }, get balls() { return balls; }, get tunnelXs() { return tunnelXs; }, sim(n, maxT) { const so = soundOn; soundOn = false; level = n; buildLevel(n); clearFx(); resetBall(); lives = 99; state = 'ready'; let t = 0, launches = 0;
       while (t < maxT && state !== 'levelup') { if (state === 'ready') { aimDir = (Math.random() - 0.5) * 1.2; launch(); launches++; }
         let b = null; for (const q of balls) if (q.vy > 0 && (!b || q.y > b.y)) b = q;
-        if (b && b.y > GY + ROWS * CELL && !b.plan) { const s = Math.hypot(b.vx, b.vy), land = trace(b.x, b.y, b.vx / s, b.vy / s, 3000, PADDLE_Y - b.r); let off = (Math.random() - 0.5) * paddle.w * 0.9;
-          if (tunnelXs.length && Math.random() < 0.6) { const tx = tunnelXs[Math.floor(Math.random() * tunnelXs.length)] + (Math.random() - 0.5) * 6, ang = Math.atan2(GY + ROWS * CELL - PADDLE_Y, tx - land.x), rel = (ang + Math.PI / 2) / 1.05;
+        if (b && b.y > GY + ROWS * CH && !b.plan) { const s = Math.hypot(b.vx, b.vy), land = trace(b.x, b.y, b.vx / s, b.vy / s, 3000, PADDLE_Y - b.r); let off = (Math.random() - 0.5) * paddle.w * 0.9;
+          if (tunnelXs.length && Math.random() < 0.6) { const tx = tunnelXs[Math.floor(Math.random() * tunnelXs.length)] + (Math.random() - 0.5) * 6, ang = Math.atan2(GY + ROWS * CH - PADDLE_Y, tx - land.x), rel = (ang + Math.PI / 2) / 1.05;
             if (Math.abs(rel) < 0.95) off = -rel * paddle.w / 2; }
           paddle.x = paddle.target = land.x + off; b.plan = 1; }
         for (const q of balls) if (q.vy < 0) q.plan = 0;
-        if (!balls.some(q => q.y > GY + ROWS * CELL) && drops.length) { const d = drops.reduce((x, y) => y.y > x.y ? y : x); paddle.x = paddle.target = d.x; }
+        if (!balls.some(q => q.y > GY + ROWS * CH) && drops.length) { const d = drops.reduce((x, y) => y.y > x.y ? y : x); paddle.x = paddle.target = d.x; }
         update(1 / 60); t += 1 / 60; }
       const done = state === 'levelup'; soundOn = so; state = 'pause'; return [n + 1, done ? 'DONE' : 'stuck', Math.round(t), total, total - broken, launches]; },
     check(n) { buildLevel(n); const R = reachMap(); let bad = 0; for (let k = 0; k < cells.length; k++) if (cells[k] && cells[k] !== 9 && !R[k]) bad++; let hidden = 0; for (const [c0, r0] of tunnelStarts) {      // nothing may sit below or right beside the tunnel mouth
