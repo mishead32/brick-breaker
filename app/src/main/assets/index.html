@@ -18,9 +18,11 @@
 'use strict';
 // ---------- layout (logical pixels, portrait) ----------
 const W = 400; let H = 760;
-const CELL = 8, FRAME = 0, TOPBAR = 44;            // brick size, side frame, HUD height
-const COLS = Math.floor((W - FRAME * 2) / CELL);    // 78 columns
-const GX = Math.floor((W - COLS * CELL) / 2);       // grid left edge
+// Levels are designed on a coarse grid (8px cells, 50 columns) and then every cell is split into 2x2 small bricks (4px),
+// so the bricks look small and fine like the reference game while the tunnels keep the same width.
+const LCELL = 8, LCOLS = 50, FRAME = 0, TOPBAR = 44;
+let CELL = 4, COLS = 100, LROWS = 60;                // play grid (small bricks); switched to the coarse grid only while a level is designed
+const GX = 0;                                       // grid left edge
 const GY = TOPBAR + 8;                              // grid top edge (just under the red line)
 let ROWS = 100, ROWS_OLD = 100, PADDLE_Y = 560, SHIELD_Y = 640;
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
@@ -31,8 +33,9 @@ function resize() {
   dpr = Math.min(window.devicePixelRatio || 1, 3);
   H = Math.round(Math.max(640, Math.min(900, W * window.innerHeight / Math.max(1, window.innerWidth))));
   PADDLE_Y = H - 205; SHIELD_Y = H - 120;
-  ROWS_OLD = Math.floor((H * 0.55 - GY) / CELL);                   // old field height: levels 1-6 keep their exact shape inside it
-  ROWS = Math.max(ROWS_OLD, Math.floor((PADDLE_Y - 130 - GY) / CELL)); // level 7 onward: the bottom grey line sits much nearer the paddle
+  ROWS_OLD = Math.floor((H * 0.55 - GY) / LCELL);                  // old field height: levels 1-6 keep their exact shape inside it
+  LROWS = Math.max(ROWS_OLD, Math.floor((PADDLE_Y - 130 - GY) / LCELL)); // level 7 onward: the bottom grey line sits much nearer the paddle
+  ROWS = LROWS * 2;
   scale = Math.min(window.innerWidth / W, window.innerHeight / H);
   cv.style.width = Math.floor(W * scale) + 'px'; cv.style.height = Math.floor(H * scale) + 'px';
   cv.width = Math.floor(W * scale * dpr); cv.height = Math.floor(H * scale * dpr);
@@ -128,7 +131,7 @@ const GIFTS = {
 const GIFT_KEYS = Object.keys(GIFTS);
 let blocks = [], blockOf = new Int16Array(0), drops = [];
 function pickGift(R) { const tot = GIFT_KEYS.reduce((a, k) => a + GIFTS[k].w, 0); let x = R() * tot; for (const k of GIFT_KEYS) { x -= GIFTS[k].w; if (x <= 0) return k; } return 'x3'; }
-const BS = 2;   // gift brick size in cells
+let BS = 4;   // gift brick size in cells (2 coarse cells = 4 small ones)
 function drawBlock(b) {
   const s = scale * dpr, px = b.c * CELL * s, py = b.r * CELL * s, sz = BS * CELL * s, g = GIFTS[b.type], cx = px + sz / 2, cy = py + sz / 2, rr = sz * 0.46;
   gctx.fillStyle = C.gap; gctx.fillRect(px, py, sz, sz);
@@ -175,7 +178,6 @@ function buildFull(n) {
     finishLevel(R, false);
     if (fullLevelOK()) break;
   }
-  redrawGrid();
 }
 function fullLevelOK() {
   if (unreachableCount() > 0 || total < 150 || blocks.length < 6 || !tunnelStarts.length) return false;
@@ -185,6 +187,7 @@ function fullLevelOK() {
 function genFull(n, R) {
   const TW = 2, LINE = 1, half = 1, lineR = half + LINE, need = half + LINE + 1;
   cells = new Uint8Array(COLS * ROWS);
+  obstacles = [];
   // bottom edge: flat, a step, a raised middle or raised sides
   const B = ROWS - 1, prof = new Int16Array(COLS).fill(B), kb = Math.floor(R() * 6), hh = 4 + Math.floor(R() * 4);
   if (kb === 2) { const sp = Math.floor(COLS * (0.35 + R() * 0.3)), left = R() < 0.5; for (let c = 0; c < COLS; c++) if ((c < sp) === left) prof[c] = B - hh; }
@@ -249,8 +252,8 @@ function genFull(n, R) {
     const c = 4 + Math.floor(R() * (COLS - w - 8)), r = 4 + Math.floor(R() * Math.max(1, lowest - h - 10));
     let ok = true; for (let rr = r - 3; rr < r + h + 4 && ok; rr++) for (let cc = c - 3; cc < c + w + 3 && ok; cc++) if (cc < 0 || cc >= COLS || rr < 0 || rr >= ROWS || cells[idx(cc, rr)] !== 2) ok = false;
     if (!ok) continue;
-    for (let rr = r; rr < r + h; rr++) for (let cc = c; cc < c + w; cc++) cells[idx(cc, rr)] = 9;
-    if (kind === 3) for (let rr = r + 1; rr < r + 4; rr++) cells[idx(c, rr)] = 9;   // small L shape
+    for (let rr = r; rr < r + h; rr++) for (let cc = c; cc < c + w; cc++) { cells[idx(cc, rr)] = 9; obstacles.push(idx(cc, rr)); }
+    if (kind === 3) for (let rr = r + 1; rr < r + 4; rr++) { cells[idx(c, rr)] = 9; obstacles.push(idx(c, rr)); }   // small L shape
     break;
   }
   return true;
@@ -276,6 +279,32 @@ function finishLevel(R, redraw = true) {
   broken = 0; if (redraw) redrawGrid();
 }
 function buildLevel(n) {
+  // design on the coarse grid
+  CELL = LCELL; COLS = LCOLS; ROWS = LROWS; BS = 2; obstacles = [];
+  try { designLevel(n); } finally { CELL = 4; COLS = LCOLS * 2; ROWS = LROWS * 2; BS = 4; }
+  // split every coarse cell into 2x2 small bricks
+  const L = cells, LC = LCOLS; cells = new Uint8Array(COLS * ROWS);
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) cells[idx(c, r)] = L[(r >> 1) * LC + (c >> 1)];
+  blocks.forEach(b => { b.c *= 2; b.r *= 2; });
+  blockOf = new Int16Array(COLS * ROWS).fill(-1);
+  blocks.forEach((b, id) => { for (let dr = 0; dr < BS; dr++) for (let dc = 0; dc < BS; dc++) blockOf[idx(b.c + dc, b.r + dr)] = id; });
+  tunnelStarts = tunnelStarts.map(([c, r]) => [c * 2, r * 2 + 1]);
+  // thin grey lines: keep only the grey bricks that touch open space (one small brick thick, like the reference)
+  const keep = new Set(); obstacles.forEach(k => { const c = k % LC, r = (k / LC) | 0; for (let d = 0; d < 4; d++) keep.add(idx(c * 2 + (d & 1), r * 2 + (d >> 1))); });
+  const thinned = [];
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { const k = idx(c, r); if (cells[k] !== 9 || keep.has(k)) continue;
+    let nearOpen = false;
+    for (let dr = -1; dr <= 1 && !nearOpen; dr++) for (let dc = -1; dc <= 1 && !nearOpen; dc++) { const cc = c + dc, rr = r + dr;
+      if (rr >= ROWS) { nearOpen = true; break; } if (cc < 0 || cc >= COLS || rr < 0) continue; if (cells[idx(cc, rr)] === 0) nearOpen = true; }
+    if (!nearOpen) thinned.push(k); }
+  thinned.forEach(k => cells[k] = 2);
+  // safety: anything the thinning opened that the ball cannot reach goes back to grey
+  const R = reachMap(); thinned.forEach(k => { if (!R[k]) cells[k] = 9; });
+  total = 0; for (let i = 0; i < cells.length; i++) if (cells[i] && cells[i] !== 9) total++;
+  broken = 0; redrawGrid();
+}
+let obstacles = [];
+function designLevel(n) {
   if (n >= 6) { buildFull(n); return; }
   const R = rng(9001 + n * 7919);
   const full = n >= 6;
@@ -486,12 +515,12 @@ function breakBlock(b, ball) {
   for (let dr = 0; dr < BS; dr++) for (let dc = 0; dc < BS; dc++) { const k = idx(b.c + dc, b.r + dr); if (cells[k] === 30) { cells[k] = 0; broken++; drawCell(b.c + dc, b.r + dr); } }
   const x = GX + (b.c + BS / 2) * CELL, y = GY + (b.r + BS / 2) * CELL; score += 20; ball.run += 9;
   sparks(x, y, 14, GIFTS[b.type].col); tone(880, 0.06, 'triangle', 0.06);
-  if (b.type === 'bomb') explode(b.c + 1, b.r + 1);
+  if (b.type === 'bomb') explode(b.c + BS / 2, b.r + BS / 2);
   else drops.push({ x, y, type: b.type, t: 0 });
 }
 function explode(c, r) {
   flash('BOOM!', C.red); tone(90, 0.3, 'sawtooth', 0.1); buzz(40); shake = 8;
-  for (let dr = -6; dr <= 6; dr++) for (let dc = -6; dc <= 6; dc++) { if (dc * dc + dr * dr > 36) continue; const cc = c + dc, rr = r + dr;
+  for (let dr = -12; dr <= 12; dr++) for (let dc = -12; dc <= 12; dc++) { if (dc * dc + dr * dr > 144) continue; const cc = c + dc, rr = r + dr;
     if (cc < 0 || rr < 0 || cc >= COLS || rr >= ROWS) continue; const i = idx(cc, rr), v = cells[i]; if (!v || v === 9) continue;   // bombs never break the grey shell
     if (v === 30) { const bl = blocks[blockOf[i]]; if (bl.alive) { bl.alive = false; for (let a = 0; a < BS; a++) for (let d = 0; d < BS; d++) { const k = idx(bl.c + d, bl.r + a); if (cells[k] === 30) { cells[k] = 0; broken++; drawCell(bl.c + d, bl.r + a); } }
       if (bl.type !== 'bomb') drops.push({ x: GX + (bl.c + BS / 2) * CELL, y: GY + (bl.r + BS / 2) * CELL, type: bl.type, t: 0 }); } continue; }
@@ -608,20 +637,22 @@ function cellsTouched(x, y, r) {
   const c0 = Math.floor((x - r - GX) / CELL), c1 = Math.floor((x + r - GX) / CELL), r0 = Math.floor((y - r - GY) / CELL), r1 = Math.floor((y + r - GY) / CELL);
   return [c0, c1, r0, r1];
 }
+// the small brick right behind a broken one breaks too (bricks are small, so a hit takes out a 2-deep bite)
+function chip(c, r, b) { if (c < 0 || r < 0 || c >= COLS || r >= ROWS) return; const v = cells[idx(c, r)]; if (v && v !== 9 && v !== 30) hitCell(c, r, b); }
 function stepBall(b, dt) {
   // X axis
   const nx = b.x + b.vx * dt;
   let [c0, c1, r0, r1] = cellsTouched(nx, b.y, b.r), hit = false;
   const cx = b.vx > 0 ? c1 : c0;
   let solid = false;
-  for (let r = r0; r <= r1; r++) { const h = hitCell(cx, r, b); if (h) hit = true; if (h === 1) solid = true; }
+  for (let r = r0; r <= r1; r++) { const h = hitCell(cx, r, b); if (h) hit = true; if (h === 1) solid = true; if (h === 2) chip(cx + (b.vx > 0 ? 1 : -1), r, b); }
   if (hit && (solid || fireT <= 0)) b.vx = -b.vx; else b.x = nx;
   // Y axis
   const ny = b.y + b.vy * dt;
   [c0, c1, r0, r1] = cellsTouched(b.x, ny, b.r); hit = false;
   const cy = b.vy > 0 ? r1 : r0;
   solid = false;
-  for (let c = c0; c <= c1; c++) { const h = hitCell(c, cy, b); if (h) hit = true; if (h === 1) solid = true; }
+  for (let c = c0; c <= c1; c++) { const h = hitCell(c, cy, b); if (h) hit = true; if (h === 1) solid = true; if (h === 2) chip(c, cy + (b.vy > 0 ? 1 : -1), b); }
   if (hit && (solid || fireT <= 0)) b.vy = -b.vy; else b.y = ny;
   // walls & top line
   if (b.x < FRAME + b.r) { b.x = FRAME + b.r; b.vx = Math.abs(b.vx); }
@@ -737,10 +768,10 @@ function drawStar(x, y, r, col) { ctx.fillStyle = col; ctx.beginPath(); for (let
 function drawMenuBg() {
   ctx.fillStyle = '#141414'; ctx.fillRect(0, 0, W, H);
   // decorative brick band behind the title
-  for (let r = 0; r < 9; r++) for (let c = 0; c < COLS; c++) { const x = GX + c * CELL, y = H * 0.1 + r * CELL, edge = r === 0 || r === 8 || c === 0 || c === COLS - 1;
+  for (let r = 0; r < 18; r++) for (let c = 0; c < COLS; c++) { const x = GX + c * CELL, y = H * 0.1 + r * CELL, edge = r === 0 || r === 17 || c === 0 || c === COLS - 1;
     if (!edge && c >= 22 && c <= 27 && r >= 5) continue;                        // a little tunnel
     ctx.fillStyle = edge ? '#5a5a5a' : C.gap; ctx.fillRect(x, y, CELL, CELL); ctx.fillStyle = edge ? C.gray : C.yellow; ctx.fillRect(x + 0.8, y + 0.8, CELL - 1.6, CELL - 1.6); }
-  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(GX + 25 * CELL, H * 0.1 + 6 * CELL, 3.4, 0, 7); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(GX + 50 * CELL, H * 0.1 + 12 * CELL, 3.4, 0, 7); ctx.fill();
 }
 function drawMenu() {
   drawMenuBg();
