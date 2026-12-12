@@ -870,7 +870,7 @@ function loop(now) {
   draw(); requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-window.__bb = { get state() { return state; }, get score() { return score; }, get broken() { return broken; }, get total() { return total; }, get balls() { return balls; }, get tunnelXs() { return tunnelXs; }, sim(n, maxT) { const so = soundOn; soundOn = false; level = n; buildLevel(n); clearFx(); resetBall(); lives = 99; state = 'ready'; let t = 0, launches = 0;
+window.__bb = { get ts() { return tunnelStarts.map(([c, r]) => [GX + (c + 0.5) * CW, GY + r * CH]); }, setLives(n) { lives = n; }, get state() { return state; }, get score() { return score; }, get broken() { return broken; }, get total() { return total; }, get balls() { return balls; }, get tunnelXs() { return tunnelXs; }, sim(n, maxT) { const so = soundOn; soundOn = false; level = n; buildLevel(n); clearFx(); resetBall(); lives = 99; state = 'ready'; let t = 0, launches = 0;
       while (t < maxT && state !== 'levelup') { if (state === 'ready') { aimDir = (Math.random() - 0.5) * 1.2; launch(); launches++; }
         let b = null; for (const q of balls) if (q.vy > 0 && (!b || q.y > b.y)) b = q;
         if (b && b.y > GY + ROWS * CH && !b.plan) { const s = Math.hypot(b.vx, b.vy), land = trace(b.x, b.y, b.vx / s, b.vy / s, 3000, PADDLE_Y - b.r); let off = (Math.random() - 0.5) * paddle.w * 0.9;
