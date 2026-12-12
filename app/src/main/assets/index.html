@@ -49,6 +49,7 @@ window.addEventListener('resize', () => { const r = ROWS; resize(); if (ROWS !==
 // ---------- storage / sound ----------
 // ---------- CrazyGames build (set by crazygames/index.html; the phone app leaves it off) ----------
 const CG = !!window.CG_BUILD;
+const CG_ADS = !!window.CG_ADS;   // ads only after CrazyGames moves the game to Full launch (Basic launch allows no ads)
 let sdk = null, adPlaying = false, sdkMuted = false;
 function store() { return (sdk && sdk.data) ? sdk.data : localStorage; }
 function load(k, d) { try { const v = store().getItem(k); return v === null || v === undefined ? d : JSON.parse(v); } catch (e) { return d; } }
@@ -58,7 +59,7 @@ const cg = {
   stop()  { try { sdk && sdk.game.gameplayStop(); } catch (e) {} },
   happy() { try { sdk && sdk.game.happytime(); } catch (e) {} },
   ad(type, onDone, onFail) {
-    if (!sdk) { (onFail || onDone)(); return; }
+    if (!sdk || !CG_ADS) { (type === 'rewarded' ? (onFail || onDone) : onDone)(); return; }
     const end = ok => { adPlaying = false; ok ? onDone() : (onFail || onDone)(); };
     try { sdk.ad.requestAd(type, { adStarted: () => { adPlaying = true; }, adFinished: () => end(true), adError: () => end(false) }); }
     catch (e) { end(false); }
@@ -640,7 +641,7 @@ function onDown(e) {
   if (state === 'menu') { menuTap(p); return; }
   if (state === 'scores') { state = 'menu'; return; }
   if (state === 'over') { if (timer > 0.8) {
-      if (CG && sdk && !continued && inBox(p, BTN_CONTINUE)) { watchToContinue(); return; }
+      if (CG && sdk && CG_ADS && !continued && inBox(p, BTN_CONTINUE)) { watchToContinue(); return; }
       if (CG) cg.ad('midgame', () => newGame()); else state = 'menu'; }
     return; }
   if (state === 'levelup') { if (timer > 0.8) { level++; save('bbt_lvl', level); save('bbt_maxlvl', Math.max(load('bbt_maxlvl', 0), level)); state = 'adwait'; cg.ad('midgame', () => startLevel()); } return; }
@@ -794,7 +795,7 @@ function draw() {
   if (state === 'pause') panel('PAUSED', ['Score: ' + score], 'Tap to continue');
   if (state === 'levelup') panel('LEVEL ' + (level + 1) + ' CLEAR!', ['Score: ' + score], 'Tap for next level');
   if (state === 'over') { panel('GAME OVER', ['Score: ' + score, 'Level: ' + (level + 1), 'Best: ' + best], CG ? 'Tap to retry level ' + (level + 1) : 'Tap to continue');
-    if (CG && sdk && !continued) { BTN_CONTINUE.y = H / 2 + 140; ctx.fillStyle = '#16a34a'; roundRect(BTN_CONTINUE.x, BTN_CONTINUE.y, BTN_CONTINUE.w, BTN_CONTINUE.h, 12); ctx.fill();
+    if (CG && sdk && CG_ADS && !continued) { BTN_CONTINUE.y = H / 2 + 140; ctx.fillStyle = '#16a34a'; roundRect(BTN_CONTINUE.x, BTN_CONTINUE.y, BTN_CONTINUE.w, BTN_CONTINUE.h, 12); ctx.fill();
       txt('▶  Watch ad: +1 life', W / 2, BTN_CONTINUE.y + 27, 18, '#fff'); } }
   if (state === 'adwait') { ctx.fillStyle = 'rgba(0,0,0,.85)'; ctx.fillRect(0, 0, W, H); txt('Loading…', W / 2, H / 2, 20, '#aaa', 'center', 600); }
 }
