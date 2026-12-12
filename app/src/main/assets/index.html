@@ -55,8 +55,9 @@ function store() { return (sdk && sdk.data) ? sdk.data : localStorage; }
 function load(k, d) { try { const v = store().getItem(k); return v === null || v === undefined ? d : JSON.parse(v); } catch (e) { return d; } }
 function save(k, v) { try { store().setItem(k, JSON.stringify(v)); } catch (e) {} }
 const cg = {
-  start() { try { sdk && sdk.game.gameplayStart(); } catch (e) {} },
-  stop()  { try { sdk && sdk.game.gameplayStop(); } catch (e) {} },
+  on: false,   // gameplayStart / gameplayStop are sent only when the state really changes
+  start() { if (this.on) return; this.on = true; try { sdk && sdk.game.gameplayStart(); } catch (e) {} },
+  stop()  { if (!this.on) return; this.on = false; try { sdk && sdk.game.gameplayStop(); } catch (e) {} },
   happy() { try { sdk && sdk.game.happytime(); } catch (e) {} },
   ad(type, onDone, onFail) {
     if (!sdk || !CG_ADS) { (type === 'rewarded' ? (onFail || onDone) : onDone)(); return; }
@@ -601,7 +602,7 @@ function watchToContinue() {
 }
 function newGame() { continued = false; level = load('bbt_lvl', 0); score = 0; lives = 3; startLevel(); }
 function clearFx() { shieldT = fireT = slowT = wideT = bigT = 0; drops = []; paddle.w = paddleW(); }
-function startLevel() { buildLevel(level); clearFx(); resetBall(); state = 'ready'; flash('LEVEL ' + (level + 1), '#fff'); }
+function startLevel() { buildLevel(level); clearFx(); resetBall(); state = 'ready'; flash('LEVEL ' + (level + 1), '#fff'); cg.start(); }   // gameplay starts as soon as the level is on screen
 function resetBall() { const b = mkBall(paddle.x, PADDLE_Y - 4, 0, 0); b.stuck = true; balls = [b]; }
 let aimDir = 0.25;
 function launch() { cg.start(); balls.forEach(b => { if (!b.stuck) return; const a = -Math.PI / 2 + aimDir, s = speed(); b.vx = Math.cos(a) * s; b.vy = Math.sin(a) * s; b.stuck = false; });
